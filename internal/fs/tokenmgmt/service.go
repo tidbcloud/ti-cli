@@ -100,7 +100,11 @@ type RefreshOptions struct {
 	TokenExplicit  bool
 	RegionOverride string
 	TTL            *time.Duration
-	DryRun         bool
+	// Grace keeps the superseded token authenticating for this long after the
+	// rotation. Nil means the caller did not ask: the server then revokes it
+	// immediately, exactly as before the field existed.
+	Grace  *time.Duration
+	DryRun bool
 }
 
 type GenerateResult struct {
@@ -170,6 +174,11 @@ type RefreshResult struct {
 	FSToken           string     `json:"fs_token"`
 	CredentialsStored bool       `json:"credentials_stored"`
 	RecoveryPath      string     `json:"recovery_path,omitempty"`
+	// GraceSeconds is the window the server granted for the superseded token, and
+	// PreviousExpiresAt is when that window closes. Both stay empty when no grace
+	// was requested, which is the pre-existing behavior.
+	GraceSeconds      int64      `json:"grace_seconds,omitempty"`
+	PreviousExpiresAt *time.Time `json:"previous_expires_at,omitempty"`
 }
 
 type PartialResultError struct {
@@ -466,7 +475,7 @@ func (s Service) Refresh(ctx context.Context, opts RefreshOptions) (RefreshResul
 		return RefreshResult{}, err
 	}
 	if !resolved.local {
-		return s.refreshRemote(ctx, opts.Profile, resolved, opts.TTL)
+		return s.refreshRemote(ctx, opts.Profile, resolved, opts.TTL, opts.Grace)
 	}
 	var result RefreshResult
 	err = fscred.WithCredentialLock(ctx, s.homeDir(opts.Profile), profileName(opts.Profile), resolved.fileSystemID, func() error {
@@ -483,7 +492,7 @@ func (s Service) Refresh(ctx context.Context, opts RefreshOptions) (RefreshResul
 		if err := s.guardTokenFingerprintMount(resolved.fileSystemID, tokenFingerprint(current.APIKey)); err != nil {
 			return err
 		}
-		result, err = s.refreshRemote(ctx, opts.Profile, resolved, opts.TTL)
+		result, err = s.refreshRemote(ctx, opts.Profile, resolved, opts.TTL, opts.Grace)
 		if err != nil {
 			return err
 		}
@@ -509,8 +518,12 @@ func (s Service) Refresh(ctx context.Context, opts RefreshOptions) (RefreshResul
 	return result, err
 }
 
-func (s Service) refreshRemote(ctx context.Context, profile *config.Profile, resolved bearerInput, ttl *time.Duration) (RefreshResult, error) {
+func (s Service) refreshRemote(ctx context.Context, profile *config.Profile, resolved bearerInput, ttl, grace *time.Duration) (RefreshResult, error) {
 	ttlSeconds, err := optionalTTLSeconds(ttl)
+	if err != nil {
+		return RefreshResult{}, err
+	}
+	graceSeconds, err := optionalRefreshGraceSeconds(grace)
 	if err != nil {
 		return RefreshResult{}, err
 	}
@@ -525,7 +538,7 @@ func (s Service) refreshRemote(ctx context.Context, profile *config.Profile, res
 	if err != nil {
 		return RefreshResult{}, err
 	}
-	response, err := apifs.New(raw).RefreshToken(ctx, apifs.RefreshTokenRequest{TTLSeconds: ttlSeconds})
+	response, err := apifs.New(raw).RefreshToken(ctx, apifs.RefreshTokenRequest{TTLSeconds: ttlSeconds, GraceSeconds: graceSeconds})
 	if err != nil {
 		if apperr.CodeFor(err) == "api.network_error" {
 			return RefreshResult{}, apperr.Wrap("fs.token_refresh_ambiguous", "api", 1, "token refresh may have committed but its response was lost; do not retry with the old token, generate another owner token or inspect local recovery state", err)
@@ -535,7 +548,15 @@ func (s Service) refreshRemote(ctx context.Context, profile *config.Profile, res
 	if response.FileSystemID != resolved.fileSystemID {
 		return RefreshResult{}, apperr.New("fs.token_response_mismatch", "api", 1, "refresh response returned a different file system ID")
 	}
-	return RefreshResult{FileSystemID: response.FileSystemID, TokenID: response.TokenID, ScopeKind: response.ScopeKind, ExpiresAt: response.ExpiresAt, FSToken: response.Token}, nil
+	return RefreshResult{
+		FileSystemID:      response.FileSystemID,
+		TokenID:           response.TokenID,
+		ScopeKind:         response.ScopeKind,
+		ExpiresAt:         response.ExpiresAt,
+		FSToken:           response.Token,
+		GraceSeconds:      response.GraceSeconds,
+		PreviousExpiresAt: response.PreviousExpiresAt,
+	}, nil
 }
 
 type bearerInput struct {
@@ -747,6 +768,10 @@ func (s Service) DryRunRefresh(ctx context.Context, commandPath string, opts Ref
 	if _, err := optionalTTLSeconds(opts.TTL); err != nil {
 		return dryrun.Result{}, err
 	}
+	graceSeconds, err := optionalRefreshGraceSeconds(opts.Grace)
+	if err != nil {
+		return dryrun.Result{}, err
+	}
 	if err := s.guardTokenFingerprintMount(resolved.fileSystemID, tokenFingerprint(resolved.token)); err != nil {
 		return dryrun.Result{}, err
 	}
@@ -754,7 +779,15 @@ func (s Service) DryRunRefresh(ctx context.Context, commandPath string, opts Ref
 	if err != nil {
 		return dryrun.Result{}, err
 	}
-	return tokenDryRun(commandPath, "refresh_file_system_token", http.MethodPost, "/v1/tokens/refresh", resolved.fileSystemID, opts.Profile, endpoint, authz.FSTokenRefresh), nil
+	result := tokenDryRun(commandPath, "refresh_file_system_token", http.MethodPost, "/v1/tokens/refresh", resolved.fileSystemID, opts.Profile, endpoint, authz.FSTokenRefresh)
+	if graceSeconds != nil {
+		result.Checks = append(result.Checks, dryrun.Check{
+			Name:    "rotation_grace",
+			Status:  "passed",
+			Message: fmt.Sprintf("the superseded token stays valid for up to %ds; the server clamps that window to the replaced token's own remaining lifetime", *graceSeconds),
+		})
+	}
+	return result, nil
 }
 
 func tokenDryRun(commandPath, operation, method, path, fileSystemID string, profile *config.Profile, endpoint endpoints.Endpoint, permission authz.Permission) dryrun.Result {
@@ -1038,6 +1071,30 @@ func optionalTTLSeconds(ttl *time.Duration) (*int64, error) {
 		return nil, apperr.New("fs.token_ttl_invalid", "usage", 2, "--ttl must resolve to whole seconds")
 	}
 	seconds := int64(*ttl / time.Second)
+	return &seconds, nil
+}
+
+// MaxRefreshGrace bounds the rotation grace window the server accepts. A larger
+// request is refused locally instead of costing a round trip the server would
+// answer with a 400.
+const MaxRefreshGrace = 24 * time.Hour
+
+// optionalRefreshGraceSeconds converts the requested grace window. Nil means the
+// caller omitted the flag, which keeps the server's immediate revocation.
+func optionalRefreshGraceSeconds(grace *time.Duration) (*int64, error) {
+	if grace == nil {
+		return nil, nil
+	}
+	if *grace < 0 {
+		return nil, apperr.New("fs.token_grace_invalid", "usage", 2, "--grace must not be negative")
+	}
+	if *grace > MaxRefreshGrace {
+		return nil, apperr.New("fs.token_grace_invalid", "usage", 2, "--grace must not exceed 24h")
+	}
+	if *grace%time.Second != 0 {
+		return nil, apperr.New("fs.token_grace_invalid", "usage", 2, "--grace must resolve to whole seconds")
+	}
+	seconds := int64(*grace / time.Second)
 	return &seconds, nil
 }
 

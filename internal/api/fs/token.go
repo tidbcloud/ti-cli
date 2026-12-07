@@ -72,8 +72,13 @@ type TokenMutationResponse struct {
 	Status       string `json:"status"`
 }
 
+// RefreshTokenRequest rotates a filesystem token. GraceSeconds keeps the token
+// being replaced authenticating for that long after the rotation (0..86400); the
+// server clamps the window to the replaced token's own remaining lifetime and
+// echoes the window it actually granted.
 type RefreshTokenRequest struct {
-	TTLSeconds *int64
+	TTLSeconds   *int64
+	GraceSeconds *int64
 }
 
 type RefreshTokenResponse struct {
@@ -82,6 +87,11 @@ type RefreshTokenResponse struct {
 	FileSystemID string     `json:"tenant_id"`
 	ScopeKind    string     `json:"scope_kind"`
 	ExpiresAt    *time.Time `json:"expires_at"`
+	// GraceSeconds is the rotation window the server granted, not the requested
+	// one; PreviousExpiresAt is when the superseded token stops authenticating
+	// and is absent when no grace was granted.
+	GraceSeconds      int64      `json:"grace_seconds"`
+	PreviousExpiresAt *time.Time `json:"previous_expires_at"`
 }
 
 type TokenScope struct {
@@ -201,8 +211,9 @@ func (c *Client) DeleteToken(ctx context.Context, creds TiDBCloudCredentials, fi
 
 func (c *Client) RefreshToken(ctx context.Context, input RefreshTokenRequest) (RefreshTokenResponse, error) {
 	body := struct {
-		TTLSeconds *int64 `json:"ttl_seconds,omitempty"`
-	}{input.TTLSeconds}
+		TTLSeconds   *int64 `json:"ttl_seconds,omitempty"`
+		GraceSeconds *int64 `json:"grace_seconds,omitempty"`
+	}{input.TTLSeconds, input.GraceSeconds}
 	req, err := c.api.NewRequest(ctx, http.MethodPost, "/v1/tokens/refresh", body)
 	if err != nil {
 		return RefreshTokenResponse{}, err

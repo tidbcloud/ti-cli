@@ -1248,6 +1248,7 @@ func newFSRefreshFileSystemTokenCommand(info version.Info) *cobra.Command {
 	cmd.Flags().String("file-system-id", "", "Optional file system ID assertion; required when using a locally stored token.")
 	cmd.Flags().String("fs-token", "", "Current file system token. Default: TI_FS_TOKEN, then the selected local credential.")
 	cmd.Flags().Duration("ttl", 0, "Optional new lifetime as a positive duration of whole seconds, up to 365 days.")
+	cmd.Flags().Duration("grace", 0, "Optional rotation grace window: keep the superseded token valid for this long, up to 24h. Clamped by the server to the replaced token's own remaining lifetime.")
 	return cmd
 }
 
@@ -1285,6 +1286,17 @@ func fsGenerateTokenOptions(ctx commandContext, profile *config.Profile) (tokenm
 		return tokenmgmt.GenerateOptions{}, err
 	}
 	return tokenmgmt.GenerateOptions{Profile: profile, FileSystemID: fileSystemID, TokenName: tokenName, TTL: ttl, NoExpiration: noExpiration, StoreLocally: storeLocally, Replace: replace, RegionOverride: regionOverride}, nil
+}
+
+func fsRefreshTokenGrace(ctx commandContext) (*time.Duration, error) {
+	if !ctx.FlagChanged("grace") {
+		return nil, nil
+	}
+	grace, err := ctx.DurationFlag("grace")
+	if err != nil {
+		return nil, err
+	}
+	return &grace, nil
 }
 
 func fsGenerateScopedTokenOptions(ctx commandContext, profile *config.Profile) (tokenmgmt.GenerateScopedOptions, error) {
@@ -1364,11 +1376,15 @@ func fsRefreshTokenOptions(ctx commandContext, profile *config.Profile) (tokenmg
 		}
 		ttl = &value
 	}
+	grace, err := fsRefreshTokenGrace(ctx)
+	if err != nil {
+		return tokenmgmt.RefreshOptions{}, err
+	}
 	regionOverride, err := fsExplicitRegionOverride(ctx)
 	if err != nil {
 		return tokenmgmt.RefreshOptions{}, err
 	}
-	return tokenmgmt.RefreshOptions{Profile: profile, FileSystemID: fileSystemID, Token: token, TokenExplicit: ctx.FlagChanged("fs-token"), RegionOverride: regionOverride, TTL: ttl}, nil
+	return tokenmgmt.RefreshOptions{Profile: profile, FileSystemID: fileSystemID, Token: token, TokenExplicit: ctx.FlagChanged("fs-token"), RegionOverride: regionOverride, TTL: ttl, Grace: grace}, nil
 }
 
 func fsExplicitRegionOverride(ctx commandContext) (string, error) {

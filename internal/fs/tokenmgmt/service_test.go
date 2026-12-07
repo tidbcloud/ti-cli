@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/tidbcloud/ti-cli/internal/fsregion"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +18,7 @@ import (
 	"github.com/tidbcloud/ti-cli/internal/config"
 	"github.com/tidbcloud/ti-cli/internal/fs/fscred"
 	"github.com/tidbcloud/ti-cli/internal/fs/mountlocator"
+	"github.com/tidbcloud/ti-cli/internal/fsregion"
 )
 
 func TestTokenTTLValidation(t *testing.T) {
@@ -551,5 +552,107 @@ func TestResolveEndpointPrefersRecordedAddressThenDerives(t *testing.T) {
 	}
 	if recorded.BaseURL != "https://recorded.drive9.example" {
 		t.Fatalf("recorded endpoint = %q", recorded.BaseURL)
+	}
+}
+
+func TestRefreshSendsAndEchoesTheRotationGrace(t *testing.T) {
+	home := t.TempDir()
+	oldToken := wrappedToken(t, "fs-1", 1)
+	newToken := wrappedToken(t, "fs-1", 2)
+	var requestBody struct {
+		TTLSeconds   *int64 `json:"ttl_seconds"`
+		GraceSeconds *int64 `json:"grace_seconds"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
+			t.Errorf("decode refresh request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"token":` + jsonString(newToken) + `,"token_id":"token-1","tenant_id":"fs-1","scope_kind":"owner","expires_at":"2026-08-14T00:00:00Z","grace_seconds":600,"previous_expires_at":"2026-08-13T00:10:00Z"}`))
+	}))
+	defer server.Close()
+	service, profile := tokenTestService(home, server.URL)
+	if _, err := fscred.StoreCredentialRecord(home, profile, fscred.Credential{FileSystemID: "fs-1", RegionCode: "aws-us-east-1", APIKey: oldToken, TokenID: "token-1", ScopeKind: "owner"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	grace := 15 * time.Minute
+	result, err := service.Refresh(context.Background(), RefreshOptions{Profile: profile, FileSystemID: "fs-1", Grace: &grace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requestBody.GraceSeconds == nil || *requestBody.GraceSeconds != 900 {
+		t.Fatalf("request grace_seconds = %v, want 900", requestBody.GraceSeconds)
+	}
+	if requestBody.TTLSeconds != nil {
+		t.Fatalf("request carried an unrequested ttl: %v", *requestBody.TTLSeconds)
+	}
+	// The echoed window is the granted one, not the requested one.
+	if result.GraceSeconds != 600 {
+		t.Fatalf("result grace_seconds = %d, want the server's 600", result.GraceSeconds)
+	}
+	if result.PreviousExpiresAt == nil || !result.PreviousExpiresAt.Equal(time.Date(2026, 8, 13, 0, 10, 0, 0, time.UTC)) {
+		t.Fatalf("result previous_expires_at = %v", result.PreviousExpiresAt)
+	}
+	if result.FSToken != newToken || !result.CredentialsStored {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestRefreshWithoutGraceKeepsTheLegacyRequest(t *testing.T) {
+	home := t.TempDir()
+	oldToken := wrappedToken(t, "fs-1", 1)
+	rawBody := make([]byte, 0, 128)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		rawBody = append(rawBody[:0], body...)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"token":` + jsonString(wrappedToken(t, "fs-1", 2)) + `,"token_id":"token-1","tenant_id":"fs-1","scope_kind":"owner","expires_at":null}`))
+	}))
+	defer server.Close()
+	service, profile := tokenTestService(home, server.URL)
+	if _, err := fscred.StoreCredentialRecord(home, profile, fscred.Credential{FileSystemID: "fs-1", RegionCode: "aws-us-east-1", APIKey: oldToken, TokenID: "token-1", ScopeKind: "owner"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := service.Refresh(context.Background(), RefreshOptions{Profile: profile, FileSystemID: "fs-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawBody), "grace_seconds") {
+		t.Fatalf("request without --grace sent grace_seconds: %s", rawBody)
+	}
+	if result.GraceSeconds != 0 || result.PreviousExpiresAt != nil {
+		t.Fatalf("result = %#v, want no grace outcome", result)
+	}
+}
+
+func TestRefreshGraceValidation(t *testing.T) {
+	tooLong := MaxRefreshGrace + time.Second
+	negative := -time.Second
+	subSecond := 500 * time.Millisecond
+	for _, tc := range []struct {
+		name  string
+		grace *time.Duration
+		want  string
+	}{
+		{name: "above the ceiling", grace: &tooLong, want: "--grace must not exceed 24h"},
+		{name: "negative", grace: &negative, want: "--grace must not be negative"},
+		{name: "sub-second", grace: &subSecond, want: "--grace must resolve to whole seconds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := optionalRefreshGraceSeconds(tc.grace)
+			if apperr.CodeFor(err) != "fs.token_grace_invalid" || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	zero := time.Duration(0)
+	seconds, err := optionalRefreshGraceSeconds(&zero)
+	if err != nil || seconds == nil || *seconds != 0 {
+		t.Fatalf("explicit zero grace = %v, %v; want a zero second value", seconds, err)
+	}
+	if seconds, err := optionalRefreshGraceSeconds(nil); err != nil || seconds != nil {
+		t.Fatalf("omitted grace = %v, %v; want nil", seconds, err)
 	}
 }

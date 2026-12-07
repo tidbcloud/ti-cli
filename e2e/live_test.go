@@ -344,8 +344,9 @@ func TestLiveFSCommandSurface(t *testing.T) {
 	scopedDryRun := runTI(t, bin, "--profile", profileName, "fs", "generate-file-system-scoped-token", "--file-system-id", selected.FSTenantID, "--ttl", "1h", "--allow", "/ti-e2e:read,list", "--dry-run")
 	scopedDryRun.wantExitCode(0)
 	refreshDryRun := runTIWithInput(t, bin, "", []string{"TI_FS_TOKEN=" + drive9TestTokenWithVersion(selected.FSTenantID, 999), "TI_REGION_CODE=" + selected.FSPlacementRegionCode},
-		"--profile", profileName, "fs", "refresh-file-system-token", "--file-system-id", selected.FSTenantID, "--dry-run")
+		"--profile", profileName, "fs", "refresh-file-system-token", "--file-system-id", selected.FSTenantID, "--grace", "10s", "--dry-run", "--query", "checks[].name")
 	refreshDryRun.wantExitCode(0)
+	refreshDryRun.wantStdoutContains("rotation_grace")
 	forkDryRun := runTI(t, bin, "--profile", profileName, "fs", "fork-layer", "--parent-layer-ref", "layer-1", "--layer-name", "child", "--dry-run", "--query", "checks[].name")
 	forkDryRun.wantExitCode(0)
 	forkDryRun.wantStdoutContains("companion_capability")
@@ -448,14 +449,22 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 	scopedList.wantExitCode(4)
 	scopedChild := runTIWithInput(t, bin, "", scopedEnv, "--profile", profileName, "fs", "generate-file-system-scoped-token", "--file-system-id", selected.FSTenantID, "--ttl", "1h", "--allow", scopedRoot+":read")
 	scopedChild.wantExitCode(4)
-	scopedRefresh := runTIWithInput(t, bin, "", scopedEnv, "--profile", profileName, "fs", "refresh-file-system-token", "--file-system-id", selected.FSTenantID)
+	// Rotate with a grace window: the superseded token stays usable for a bounded
+	// window so a process still holding it survives the refresh. A companion that
+	// predates the field grants nothing, which the echo makes visible.
+	scopedRefresh := runTIWithInput(t, bin, "", scopedEnv, "--profile", profileName, "fs", "refresh-file-system-token", "--file-system-id", selected.FSTenantID, "--grace", "10s")
 	scopedRefresh.wantExitCode(0)
 	var scopedRefreshResult struct {
-		TokenID string `json:"token_id"`
-		FSToken string `json:"fs_token"`
+		TokenID           string `json:"token_id"`
+		FSToken           string `json:"fs_token"`
+		GraceSeconds      int64  `json:"grace_seconds"`
+		PreviousExpiresAt string `json:"previous_expires_at"`
 	}
 	if err := json.Unmarshal([]byte(scopedRefresh.stdout), &scopedRefreshResult); err != nil || scopedRefreshResult.TokenID != scopedResult.TokenID || scopedRefreshResult.FSToken == "" {
 		t.Fatalf("decode refreshed scoped FS token: %v\n%s", err, scopedRefresh.stdout)
+	}
+	if scopedRefreshResult.GraceSeconds > 0 && scopedRefreshResult.PreviousExpiresAt == "" {
+		t.Fatalf("a granted grace window must report when it closes:\n%s", scopedRefresh.stdout)
 	}
 	scopedEnv = []string{"TI_FS_TOKEN=" + scopedRefreshResult.FSToken, "TI_REGION_CODE=" + regionCode}
 	readAfterRefresh := runTIWithInput(t, bin, "", scopedEnv, "--profile", profileName, "fs", "read-file", "--file-system-id", selected.FSTenantID, "--path", scopedRoot+"/probe.txt")

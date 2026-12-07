@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/tidbcloud/ti-cli/internal/api"
 	apifs "github.com/tidbcloud/ti-cli/internal/api/fs"
@@ -152,6 +154,58 @@ type DescribeFileResult struct {
 	SemanticText string            `json:"semantic_text,omitempty"`
 	Tags         map[string]string `json:"tags,omitempty"`
 	Degraded     bool              `json:"degraded,omitempty"`
+	// FileType is the coarse Drive9 classification (image, audio, video, document,
+	// archive, other). Absent on a companion that predates it.
+	FileType string `json:"file_type,omitempty"`
+	// Btime is the dentry birth time in Unix seconds. Unlike Mtime it never
+	// changes after creation.
+	Btime *int64 `json:"btime,omitempty"`
+	// Media is the probe metadata Drive9 reports for image, audio and video files.
+	// Absent for other files, when the probe fails, and on companions that do not
+	// probe media, so the pre-existing output stays byte-identical there.
+	Media *DescribeFileMedia `json:"media,omitempty"`
+}
+
+// DescribeFileMedia mirrors the media object the Drive9 companion reports for an
+// image, audio or video file on stat. Measured values are pointers so "the
+// container did not report it" stays distinguishable from a real zero.
+type DescribeFileMedia struct {
+	FileType        string                    `json:"file_type,omitempty"`
+	Container       string                    `json:"container,omitempty"`
+	Format          string                    `json:"format,omitempty"`
+	StartSeconds    *float64                  `json:"start_seconds,omitempty"`
+	EndSeconds      *float64                  `json:"end_seconds,omitempty"`
+	DurationSeconds *float64                  `json:"duration_seconds,omitempty"`
+	Width           *int                      `json:"width,omitempty"`
+	Height          *int                      `json:"height,omitempty"`
+	Resolution      string                    `json:"resolution,omitempty"`
+	AspectRatio     string                    `json:"aspect_ratio,omitempty"`
+	FrameRate       *float64                  `json:"frame_rate,omitempty"`
+	BitRate         *int64                    `json:"bit_rate,omitempty"`
+	HasVideo        bool                      `json:"has_video,omitempty"`
+	HasAudio        bool                      `json:"has_audio,omitempty"`
+	Streams         []DescribeFileMediaStream `json:"streams,omitempty"`
+}
+
+// DescribeFileMediaStream is one container track of a media file.
+type DescribeFileMediaStream struct {
+	Index           int      `json:"index"`
+	Type            string   `json:"type"`
+	Codec           string   `json:"codec,omitempty"`
+	Profile         string   `json:"profile,omitempty"`
+	Language        string   `json:"language,omitempty"`
+	StartSeconds    *float64 `json:"start_seconds,omitempty"`
+	EndSeconds      *float64 `json:"end_seconds,omitempty"`
+	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
+	Width           *int     `json:"width,omitempty"`
+	Height          *int     `json:"height,omitempty"`
+	Resolution      string   `json:"resolution,omitempty"`
+	AspectRatio     string   `json:"aspect_ratio,omitempty"`
+	FrameRate       *float64 `json:"frame_rate,omitempty"`
+	SampleRate      *int     `json:"sample_rate,omitempty"`
+	Channels        *int     `json:"channels,omitempty"`
+	BitRate         *int64   `json:"bit_rate,omitempty"`
+	Frames          *int64   `json:"frames,omitempty"`
 }
 
 type SearchResult struct {
@@ -887,7 +941,100 @@ func (r DescribeFileResult) Human() string {
 	if r.ContentType != "" {
 		lines = append(lines, "Content type: "+r.ContentType)
 	}
+	if r.FileType != "" {
+		lines = append(lines, "File type: "+r.FileType)
+	}
+	if r.Media != nil && r.Media.FileType != "" && r.Media.FileType != r.FileType {
+		// The probe can conclude a different kind than the stored content type
+		// (video/mp4 that carries only audio), and hiding that would mislead.
+		lines = append(lines, "Probe type: "+r.Media.FileType)
+	}
+	if r.Btime != nil {
+		lines = append(lines, "Created: "+time.Unix(*r.Btime, 0).UTC().Format(time.RFC3339))
+	}
+	if r.Media != nil {
+		if summary := r.Media.Summary(); summary != "" {
+			lines = append(lines, "Media: "+summary)
+		}
+		if tracks := r.Media.Tracks(); tracks != "" {
+			lines = append(lines, "Tracks: "+tracks)
+		}
+	}
 	return strings.Join(lines, "\n")
+}
+
+// Summary renders the one-line container description a human reader needs: what
+// the file is, how big it is, how long it runs and how fast. Empty parts are
+// omitted, so an image reports no duration and an audio file reports no
+// resolution.
+func (m DescribeFileMedia) Summary() string {
+	var parts []string
+	if m.Container != "" {
+		parts = append(parts, m.Container)
+	}
+	if m.Resolution != "" {
+		parts = append(parts, m.Resolution)
+	}
+	if m.AspectRatio != "" {
+		parts = append(parts, m.AspectRatio)
+	}
+	if m.DurationSeconds != nil {
+		parts = append(parts, formatMediaNumber(*m.DurationSeconds)+"s")
+	}
+	if m.FrameRate != nil {
+		parts = append(parts, formatMediaNumber(*m.FrameRate)+" fps")
+	}
+	if m.BitRate != nil {
+		parts = append(parts, fmt.Sprintf("%d bps", *m.BitRate))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// Tracks renders one compact clause per container track, naming the codec and
+// whichever of resolution, sample rate and channels the track carries.
+func (m DescribeFileMedia) Tracks() string {
+	tracks := make([]string, 0, len(m.Streams))
+	for _, stream := range m.Streams {
+		parts := []string{stream.Type}
+		if stream.Language != "" {
+			parts = append(parts, stream.Language)
+		}
+		if stream.Codec != "" {
+			codec := stream.Codec
+			if stream.Profile != "" {
+				codec += " " + stream.Profile
+			}
+			parts = append(parts, codec)
+		}
+		if stream.Resolution != "" {
+			parts = append(parts, stream.Resolution)
+		}
+		if stream.FrameRate != nil {
+			parts = append(parts, formatMediaNumber(*stream.FrameRate)+" fps")
+		}
+		if stream.SampleRate != nil {
+			parts = append(parts, fmt.Sprintf("%d Hz", *stream.SampleRate))
+		}
+		if stream.Channels != nil {
+			parts = append(parts, fmt.Sprintf("%d ch", *stream.Channels))
+		}
+		tracks = append(tracks, strings.Join(parts, " "))
+	}
+	if len(tracks) == 0 {
+		return ""
+	}
+	return strings.Join(tracks, "; ")
+}
+
+// formatMediaNumber keeps a probed float readable: a frame rate arrives as an
+// exact ratio, and three decimals is more precision than any of these fields is
+// measured to. -0 folds to 0 so a tiny negative start time does not print "-0".
+func formatMediaNumber(value float64) string {
+	rounded := math.Round(value*1000) / 1000
+	if rounded == 0 {
+		rounded = 0
+	}
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
 func (r SearchFilesResult) Human() string {
