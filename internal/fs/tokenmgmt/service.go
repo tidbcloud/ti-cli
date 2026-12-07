@@ -175,9 +175,10 @@ type RefreshResult struct {
 	CredentialsStored bool       `json:"credentials_stored"`
 	RecoveryPath      string     `json:"recovery_path,omitempty"`
 	// GraceSeconds is the window the server granted for the superseded token, and
-	// PreviousExpiresAt is when that window closes. Both stay empty when no grace
-	// was requested, which is the pre-existing behavior.
-	GraceSeconds      int64      `json:"grace_seconds,omitempty"`
+	// PreviousExpiresAt is when that window closes. The window is always reported
+	// so a script can tell "asked for grace and got none" from "did not ask": zero
+	// means no window, and PreviousExpiresAt is absent in that case.
+	GraceSeconds      int64      `json:"grace_seconds"`
 	PreviousExpiresAt *time.Time `json:"previous_expires_at,omitempty"`
 }
 

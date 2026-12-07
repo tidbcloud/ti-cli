@@ -623,7 +623,13 @@ func TestRefreshWithoutGraceKeepsTheLegacyRequest(t *testing.T) {
 		t.Fatalf("request without --grace sent grace_seconds: %s", rawBody)
 	}
 	if result.GraceSeconds != 0 || result.PreviousExpiresAt != nil {
-		t.Fatalf("result = %#v, want no grace outcome", result)
+		t.Fatalf("result = %#v, want no grace window", result)
+	}
+	// An always-present window is what lets a script distinguish "asked and got
+	// none" from "did not ask" through JSON and --query.
+	encoded, err := json.Marshal(result)
+	if err != nil || !strings.Contains(string(encoded), `"grace_seconds":0`) {
+		t.Fatalf("encoded = %s, err = %v, want an explicit zero window", encoded, err)
 	}
 }
 
