@@ -50,6 +50,11 @@ type RunOptions struct {
 	IncludeTIKeys   bool
 	IncludeFSAPIKey bool
 	VaultToken      string
+	// ServerOverride names the endpoint directly instead of deriving it from the
+	// selected file system resource. A control-plane read (the change log) names
+	// its file system by flag, so no selected resource exists to inherit an
+	// endpoint from, while the credentials still come from the profile.
+	ServerOverride string
 }
 
 type Result struct {

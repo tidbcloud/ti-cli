@@ -466,6 +466,14 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 	if scopedRefreshResult.GraceSeconds > 0 && scopedRefreshResult.PreviousExpiresAt == "" {
 		t.Fatalf("a granted grace window must report when it closes:\n%s", scopedRefresh.stdout)
 	}
+	// The change log records the token operations above; reading it proves the
+	// control-plane surface and its filters against the deployed server.
+	events := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID, "--limit", "5")
+	events.wantExitCode(0)
+	events.wantStdoutContains(`"events"`)
+	eventTypes := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID, "--type", "EventGenerateFilesystemToken", "--status", "succeeded", "--query", "events[].type", "--output", "text")
+	eventTypes.wantExitCode(0)
+
 	scopedEnv = []string{"TI_FS_TOKEN=" + scopedRefreshResult.FSToken, "TI_REGION_CODE=" + regionCode}
 	readAfterRefresh := runTIWithInput(t, bin, "", scopedEnv, "--profile", profileName, "fs", "read-file", "--file-system-id", selected.FSTenantID, "--path", scopedRoot+"/probe.txt")
 	readAfterRefresh.wantExitCode(0)

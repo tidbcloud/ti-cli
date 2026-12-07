@@ -2888,3 +2888,79 @@ func TestFSMountPackPathReachesUmount(t *testing.T) {
 	webdav.wantExitCode(2)
 	webdav.wantStderrContains("needs a FUSE mount")
 }
+
+// TestFSListFileSystemEventsReadsTheAdminChangeLog proves the change log is an
+// admin read: the TiDB Cloud key pair authorizes it, the filters travel as query
+// parameters, and the result renders on the shared output path.
+func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
+	bin := tiBinary(t)
+	home := t.TempDir()
+	var eventQuery string
+	var eventAuth [2]string
+	eventServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/admin/tenants/tenant-events/events" {
+			http.NotFound(w, r)
+			return
+		}
+		eventQuery = r.URL.RawQuery
+		eventAuth = [2]string{r.Header.Get("X-TiDBCloud-Public-Key"), r.Header.Get("X-TiDBCloud-Private-Key")}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[{"id":44,"type":"EventGenerateFilesystemToken","created_at":"2026-11-17T10:05:00.000Z","status":"succeeded","author":"user@example.com","summary":"Filesystem token generated: ci-deploy.","resource":{"kind":"token","id":"token-1","name":"ci-deploy"}},{"id":43,"type":"EventGenerateFilesystemToken","created_at":"2026-11-17T10:05:00.000Z","status":"started","author":"user@example.com","summary":"Generating filesystem token: ci-deploy."}],"total":7,"next_before_id":43}`))
+	}))
+	defer eventServer.Close()
+	regionsServer := newFakeFSRegions(t, fakeFSRegion{RegionCode: "aws-us-east-1", CloudProvider: "aws", ServiceAddress: eventServer.URL})
+	env := []string{
+		"HOME=" + home,
+		"TI_ALLOW_TEST_ENDPOINTS=1",
+		"TI_TEST_FS_REGIONS_URL=" + regionsServer.URL,
+		"TI_REGION_CODE=aws-us-east-1",
+		"TIDB_CLOUD_PUBLIC_KEY=events-public",
+		"TIDB_CLOUD_PRIVATE_KEY=events-private",
+	}
+	configured := runTIWithInput(t, bin, "", env, "configure", "--profile", "stage", "--non-interactive")
+	configured.wantExitCode(0)
+	env = append(env, "TI_REGION_CODE=")
+
+	events := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events",
+		"--type", "EventGenerateFilesystemToken,EventRevokeFilesystemToken",
+		"--status", "succeeded",
+		"--author", "user@example.com",
+		"--limit", "2",
+		"--before-id", "45")
+	events.wantExitCode(0)
+	events.wantStdoutContains(`"file_system_id": "tenant-events"`)
+	events.wantStdoutContains(`"summary": "Filesystem token generated: ci-deploy."`)
+	events.wantStdoutContains(`"total": 7`)
+	events.wantStdoutContains(`"next_before_id": 43`)
+	for _, want := range []string{
+		"type=EventGenerateFilesystemToken",
+		"type=EventRevokeFilesystemToken",
+		"status=succeeded",
+		"author=user%40example.com",
+		"limit=2",
+		"before_id=45",
+	} {
+		if !strings.Contains(eventQuery, want) {
+			t.Fatalf("event query missing %q: %s", want, eventQuery)
+		}
+	}
+	if eventAuth != [2]string{"events-public", "events-private"} {
+		t.Fatalf("event credential headers = %v, want the profile's TiDB Cloud key pair", eventAuth)
+	}
+
+	eventsText := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--output", "text")
+	eventsText.wantExitCode(0)
+	eventsText.wantStdoutContains("Filesystem token generated: ci-deploy.")
+	eventsText.wantStdoutContains("Shown 2 of 7 events.")
+
+	invalidStatus := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--status", "done")
+	invalidStatus.wantExitCode(2)
+	invalidStatus.wantStderrContains("--status must be one of started, succeeded, failed, cancelled, skipped")
+
+	missingID := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events")
+	missingID.wantExitCode(2)
+	missingID.wantStderrContains("--file-system-id")
+}

@@ -979,6 +979,7 @@ func newFSCommand(info version.Info) *cobra.Command {
 		newFSGenerateFileSystemTokenCommand(info),
 		newFSGenerateFileSystemScopedTokenCommand(info),
 		newFSListFileSystemTokensCommand(info),
+		newFSListFileSystemEventsCommand(info),
 		newFSEnableFileSystemTokenCommand(info),
 		newFSDisableFileSystemTokenCommand(info),
 		newFSDeleteFileSystemTokenCommand(info),
@@ -1013,6 +1014,7 @@ func newFSCommand(info version.Info) *cobra.Command {
 		"create-file-system", "list-file-systems", "list-regions", "describe-file-system", "delete-file-system", "import-file-system-token", "drain-file-system", "unmount-file-system",
 		"describe-file-system-extract-configuration", "update-file-system-extract-configuration",
 		"describe-file-system-embedding-configuration", "update-file-system-embedding-configuration",
+		"list-file-system-events",
 	}, tokenCommands...)
 	addFSSelectorFlags(commands, selectorExclusions...)
 	addFSAuthFlags(commands,
@@ -1035,6 +1037,7 @@ func newFSCommand(info version.Info) *cobra.Command {
 		"update-file-system-extract-configuration",
 		"describe-file-system-embedding-configuration",
 		"update-file-system-embedding-configuration",
+		"list-file-system-events",
 	)
 	cmd.AddCommand(commands...)
 	return cmd
@@ -1154,6 +1157,117 @@ func newFSListFileSystemTokensCommand(info version.Info) *cobra.Command {
 	cmd.Flags().Int32("offset", 0, "The zero-based token offset.")
 	cmd.Flags().Int32("limit", tokenmgmt.DefaultListLimit, "The maximum number of tokens to return (maximum 200).")
 	return cmd
+}
+
+func newFSListFileSystemEventsCommand(info version.Info) *cobra.Command {
+	cmd := newControlPlaneCommand(controlPlaneCommandSpec{
+		Use:        "list-file-system-events",
+		Short:      "List change events for one file system, newest first.",
+		Mutation:   readOnlyCommand,
+		Permission: authz.FSVolumeEventRead,
+		Run: func(ctx commandContext) (any, error) {
+			// The change log authorizes on the TiDB Cloud key pair, not on a file
+			// system token, so this is a control-plane read from ti's point of view.
+			service, profile, err := fsTIServiceAndProfile(ctx)
+			if err != nil {
+				return nil, err
+			}
+			opts, err := fsListEventsOptions(ctx, profile)
+			if err != nil {
+				return nil, err
+			}
+			return service.ListEvents(ctx.cmd.Context(), opts)
+		},
+	}, info)
+	cmd.Flags().String("file-system-id", "", "The file system ID whose change log is read. Requires TiDB Cloud API credentials.")
+	cmd.Flags().StringArray("type", nil, "Event type filter; repeat the flag or separate values with commas. Default: every type.")
+	cmd.Flags().String("status", "", "Outcome filter: started, succeeded, failed, cancelled or skipped.")
+	cmd.Flags().String("author", "", "Exact recorded author, for example user@example.com.")
+	cmd.Flags().String("author-contains", "", "Case-insensitive substring of the recorded author.")
+	cmd.Flags().Int32("limit", 0, "Page size (maximum 200). Default: the server's 50.")
+	cmd.Flags().Int64("before-id", 0, "Read the page older than this event ID.")
+	cmd.Flags().Bool("all", false, "Follow next_before_id and return the whole matching log.")
+	markUsageRequired(cmd, "file-system-id")
+	return cmd
+}
+
+func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.ListEventsOptions, error) {
+	fileSystemID, err := ctx.StringFlag("file-system-id")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	rawTypes, err := ctx.StringArrayFlag("type")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	var types []string
+	for _, raw := range rawTypes {
+		for _, part := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				types = append(types, trimmed)
+			}
+		}
+	}
+	if ctx.FlagChanged("type") && len(types) == 0 {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--type must name at least one event type")
+	}
+	status, err := ctx.StringFlag("status")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	status = strings.TrimSpace(status)
+	if ctx.FlagChanged("status") && status == "" {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--status must not be empty")
+	}
+	if status != "" && !fsEventStatusKnown(status) {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--status must be one of started, succeeded, failed, cancelled, skipped")
+	}
+	author, err := ctx.StringFlag("author")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	authorContains, err := ctx.StringFlag("author-contains")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	limit, err := ctx.Int32Flag("limit")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	if limit < 0 || int(limit) > tifs.MaxEventPageSize {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_limit_invalid", "usage", 2, "--limit must be between 0 and 200")
+	}
+	beforeID, err := ctx.Int64Flag("before-id")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	if beforeID < 0 {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_cursor_invalid", "usage", 2, "--before-id must be a non-negative event ID")
+	}
+	all, err := ctx.BoolFlag("all")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	return tifs.ListEventsOptions{
+		Profile:        profile,
+		FileSystemID:   strings.TrimSpace(fileSystemID),
+		Types:          types,
+		Status:         status,
+		Author:         strings.TrimSpace(author),
+		AuthorContains: strings.TrimSpace(authorContains),
+		Limit:          int(limit),
+		BeforeID:       uint64(beforeID),
+		All:            all,
+	}, nil
+}
+
+func fsEventStatusKnown(status string) bool {
+	switch status {
+	case "started", "succeeded", "failed", "cancelled", "skipped":
+		return true
+	default:
+		return false
+	}
 }
 
 func newFSEnableFileSystemTokenCommand(info version.Info) *cobra.Command {
