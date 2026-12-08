@@ -109,10 +109,11 @@ Implemented:
 - `ti fs generate-file-system-token`
 - `ti fs generate-file-system-scoped-token`
 - `ti fs list-file-system-tokens`
+- `ti fs list-file-system-events`
 - `ti fs enable-file-system-token`
 - `ti fs disable-file-system-token`
 - `ti fs delete-file-system-token`
-- `ti fs refresh-file-system-token`
+- `ti fs refresh-file-system-token` (with `--grace`)
 - `ti fs delete-file-system`
 - `ti fs list-file-systems`
 - `ti fs list-regions`
@@ -703,10 +704,11 @@ Registered command surface:
 - `ti fs generate-file-system-token`
 - `ti fs generate-file-system-scoped-token`
 - `ti fs list-file-system-tokens`
+- `ti fs list-file-system-events`
 - `ti fs enable-file-system-token`
 - `ti fs disable-file-system-token`
 - `ti fs delete-file-system-token`
-- `ti fs refresh-file-system-token`
+- `ti fs refresh-file-system-token` (with `--grace`)
 - `ti fs delete-file-system`
 - `ti fs list-file-systems`
 - `ti fs list-regions`

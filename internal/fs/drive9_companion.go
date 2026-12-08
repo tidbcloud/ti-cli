@@ -47,6 +47,11 @@ type drive9StatMetadata struct {
 	SemanticText string            `json:"semantic_text,omitempty"`
 	Tags         map[string]string `json:"tags,omitempty"`
 	Degraded     bool              `json:"degraded,omitempty"`
+	// The classification and probe metadata a Drive9 companion reports; all three
+	// are absent on a companion that predates them.
+	FileType string             `json:"file_type,omitempty"`
+	Btime    *int64             `json:"btime,omitempty"`
+	Media    *DescribeFileMedia `json:"media,omitempty"`
 }
 
 type drive9CommandResult struct {
@@ -418,6 +423,13 @@ func (s Service) drive9DescribeFile(ctx context.Context, opts DescribeFileOption
 	if err := json.Unmarshal(result.Stdout, &metadata); err != nil {
 		return DescribeFileResult{}, apperr.Wrap("fs.companion_decode", "runtime", 1, "decode ti fs stat response", err)
 	}
+	return describeFileResult(remotePath, metadata), nil
+}
+
+// describeFileResult maps the companion's stat metadata onto the ti result. It
+// stays a function of its own so the optional Drive9 fields can be tested without
+// spawning a companion.
+func describeFileResult(remotePath string, metadata drive9StatMetadata) DescribeFileResult {
 	mtime := int64(0)
 	if metadata.Mtime != nil {
 		mtime = *metadata.Mtime
@@ -436,7 +448,10 @@ func (s Service) drive9DescribeFile(ctx context.Context, opts DescribeFileOption
 		SemanticText: metadata.SemanticText,
 		Tags:         metadata.Tags,
 		Degraded:     metadata.Degraded,
-	}, nil
+		FileType:     metadata.FileType,
+		Btime:        metadata.Btime,
+		Media:        metadata.Media,
+	}
 }
 
 func (s Service) drive9MoveFile(ctx context.Context, opts MoveFileOptions) (FileOperationResult, error) {

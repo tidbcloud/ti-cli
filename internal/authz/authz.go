@@ -27,6 +27,7 @@ const (
 	FSVolumeRead            Permission = "fs.volume.read"
 	FSVolumeCreate          Permission = "fs.volume.create"
 	FSVolumeDelete          Permission = "fs.volume.delete"
+	FSVolumeEventRead       Permission = "fs.volume.event.read"
 	FSTokenList             Permission = "fs.token.list"
 	FSTokenGenerate         Permission = "fs.token.generate"
 	FSTokenIssueScoped      Permission = "fs.token.issue_scoped"
@@ -64,6 +65,7 @@ var commandPermissions = map[string]Permission{
 	"ti fs list-file-systems":                            FSVolumeRead,
 	"ti fs describe-file-system":                         FSVolumeRead,
 	"ti fs check-file-system":                            FSVolumeRead,
+	"ti fs list-file-system-events":                      FSVolumeEventRead,
 	"ti fs generate-file-system-token":                   FSTokenGenerate,
 	"ti fs generate-file-system-scoped-token":            FSTokenIssueScoped,
 	"ti fs list-file-system-tokens":                      FSTokenList,

@@ -312,7 +312,26 @@ ti fs enable-file-system-token --file-system-id "$FILE_SYSTEM_ID" --token-id <to
 ti fs delete-file-system-token --file-system-id "$FILE_SYSTEM_ID" --token-id <token-id>
 ```
 
-Rotate a locally selected token with `ti fs refresh-file-system-token --file-system-id "$FILE_SYSTEM_ID"`. To rotate a token supplied by a secret manager, set `TI_FS_TOKEN` and `TI_REGION_CODE`; `ti` returns the replacement plaintext but cannot update the external secret manager. Refresh is not safely retryable if the response is lost. For shared environments, generate and distribute a replacement first, validate it, then disable and delete the old token. Authentication state can take approximately 10 seconds to converge. Before refreshing, disabling, or deleting a token used by a local mount, run `drain-file-system` and `unmount-file-system`.
+Rotate a locally selected token with `ti fs refresh-file-system-token --file-system-id "$FILE_SYSTEM_ID"`. Add `--grace DURATION` to keep the superseded token authenticating for a bounded window (at most 24h; a larger, negative, or sub-second window is refused locally with `fs.token_grace_invalid`), so a live mount or a process that still holds the old plaintext survives the rotation. The server clamps the window to the replaced token's own remaining lifetime and reports what it granted: `grace_seconds` is always present in the result (zero means no window) and `previous_expires_at` names when the superseded token stops working. Omitting the flag - or passing `--grace 0s` - revokes the previous token at the rotation, exactly as before. To rotate a token supplied by a secret manager, set `TI_FS_TOKEN` and `TI_REGION_CODE`; `ti` returns the replacement plaintext but cannot update the external secret manager. Refresh is not safely retryable if the response is lost. For shared environments, generate and distribute a replacement first, validate it, then disable and delete the old token. Authentication state can take approximately 10 seconds to converge. Before refreshing, disabling, or deleting a token used by a local mount, run `drain-file-system` and `unmount-file-system`.
+
+**File metadata (`ti fs describe-file`, alias `ti fs stat`).** The companion reports the coarse `file_type` (`image`, `audio`, `video`, `document`, `archive`, `other`), the dentry birth time `btime`, and for image, audio and video files a `media` object with the container, format, duration, container start and end, width and height, resolution, aspect ratio, frame rate, bit rate, `has_video` and `has_audio`, plus one entry per track with its codec, profile, language, dimensions, frame rate, sample rate, channels, bit rate and frame count. The text output adds `File type:`, `Created:`, a one-line `Media:` summary and a `Tracks:` line, and names the probe's own classification as `Probe type:` when it differs from the stored content type - an MP4 served as `video/mp4` that carries only an audio track. The JSON keys are the companion's, so `--query` works against them directly:
+
+```shell
+ti fs describe-file --path /media/clip.mp4 --query '{kind: file_type, tracks: media.streams[].type}'
+```
+
+A companion that predates these fields omits them, and the output then stays exactly as before. Probing happens in the companion on the first stat of a revision; a failed probe is omitted from the response and is not cached.
+
+**Change log (`ti fs list-file-system-events`).** The admin API keeps a per-file-system history of state changes: creating or deleting the file system, metadata and quota updates, extraction and embedding configuration, object namespace bindings, token generation, revocation, activation and deactivation, and per-file-system migration state. Every operation is recorded as a `started` row plus exactly one terminal row (`succeeded`, `failed`, `cancelled` or `skipped`), so a page reads as pairs that share `detail.operation_id`. The command reads it newest first and is a control-plane call: it authorizes with the TiDB Cloud key pair against the caller's organization, so a file system token cannot read it, and the file system is named with `--file-system-id` rather than selected locally:
+
+```shell
+ti fs list-file-system-events --file-system-id "$FILE_SYSTEM_ID" --limit 20
+ti fs list-file-system-events --file-system-id "$FILE_SYSTEM_ID" \
+  --type EventGenerateFilesystemToken,EventRevokeFilesystemToken \
+  --status succeeded --all --query 'events[].summary' --output text
+```
+
+`--type` is repeatable or comma-joined and is passed through (a newer server may record a type this release does not know), while `--status` is validated locally against `started`, `succeeded`, `failed`, `cancelled` and `skipped`. `--author` matches the recorded author byte-exactly (`user@example.com` for a console user, `apikey-<public key>` or an actor kind otherwise) and `--author-contains` is a case-insensitive substring search. `total` counts the readable events that match the request and does not follow the cursor; `next_before_id` is present only when a full page came back, and `--all` follows it, refusing a cursor that does not advance rather than reporting a partial log as complete. `--limit` accepts 0 to 200 (0 keeps the server's default of 50). Events name the resource they changed (`resource`: a token or an object namespace) when that resource is narrower than the file system itself.
 
 An agent sandbox can then use that existing file system without running `ti configure` or providing TiDB Cloud API keys:
 
@@ -384,6 +403,7 @@ ti fs describe-file-system-extract-configuration
 ti fs update-file-system-extract-configuration
 ti fs describe-file-system-embedding-configuration
 ti fs update-file-system-embedding-configuration
+ti fs list-file-system-events
 ti fs check-file-system
 ti fs copy-file
 ti fs read-file
