@@ -1226,9 +1226,17 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 	if err != nil {
 		return tifs.ListEventsOptions{}, err
 	}
+	author = strings.TrimSpace(author)
+	if ctx.FlagChanged("author") && author == "" {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--author must not be empty")
+	}
 	authorContains, err := ctx.StringFlag("author-contains")
 	if err != nil {
 		return tifs.ListEventsOptions{}, err
+	}
+	authorContains = strings.TrimSpace(authorContains)
+	if ctx.FlagChanged("author-contains") && authorContains == "" {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--author-contains must not be empty")
 	}
 	limit, err := ctx.Int32Flag("limit")
 	if err != nil {
@@ -1253,8 +1261,8 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 		FileSystemID:   strings.TrimSpace(fileSystemID),
 		Types:          types,
 		Status:         status,
-		Author:         strings.TrimSpace(author),
-		AuthorContains: strings.TrimSpace(authorContains),
+		Author:         author,
+		AuthorContains: authorContains,
 		Limit:          int(limit),
 		BeforeID:       uint64(beforeID),
 		All:            all,

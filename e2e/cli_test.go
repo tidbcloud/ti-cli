@@ -2976,4 +2976,27 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 	missingID := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events")
 	missingID.wantExitCode(2)
 	missingID.wantStderrContains("--file-system-id")
+
+	// An explicitly empty filter is a script bug, not "no filter": it must fail
+	// rather than widen the query to every author.
+	emptyAuthor := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--author", "")
+	emptyAuthor.wantExitCode(2)
+	emptyAuthor.wantStderrContains("--author must not be empty")
+	emptyAuthorContains := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--author-contains", "   ")
+	emptyAuthorContains.wantExitCode(2)
+	emptyAuthorContains.wantStderrContains("--author-contains must not be empty")
+
+	// A rotation plan names the grace window only when one is planned; an explicit
+	// zero window is immediate revocation, which is not a grace plan.
+	refreshEnv := append(append([]string{}, env...), "TI_FS_TOKEN="+drive9TestToken("tenant-events"))
+	gracePlan := runTIWithInput(t, bin, "", refreshEnv, "--profile", "stage", "fs", "refresh-file-system-token",
+		"--file-system-id", "tenant-events", "--grace", "10s", "--dry-run", "--query", "checks[].name")
+	gracePlan.wantExitCode(0)
+	gracePlan.wantStdoutContains("rotation_grace")
+	noGracePlan := runTIWithInput(t, bin, "", refreshEnv, "--profile", "stage", "fs", "refresh-file-system-token",
+		"--file-system-id", "tenant-events", "--grace", "0s", "--dry-run", "--query", "checks[].name")
+	noGracePlan.wantExitCode(0)
+	noGracePlan.wantStdoutNotContains("rotation_grace")
 }

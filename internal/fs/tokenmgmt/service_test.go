@@ -17,6 +17,7 @@ import (
 	"github.com/tidbcloud/ti-cli/internal/api/endpoints"
 	"github.com/tidbcloud/ti-cli/internal/apperr"
 	"github.com/tidbcloud/ti-cli/internal/config"
+	"github.com/tidbcloud/ti-cli/internal/dryrun"
 	"github.com/tidbcloud/ti-cli/internal/fs/fscred"
 	"github.com/tidbcloud/ti-cli/internal/fs/mountlocator"
 	"github.com/tidbcloud/ti-cli/internal/fsregion"
@@ -663,3 +664,95 @@ func TestRefreshGraceValidation(t *testing.T) {
 		t.Fatalf("omitted grace = %v, %v; want nil", seconds, err)
 	}
 }
+
+func TestRefreshResultHumanReportsTheGrantedWindow(t *testing.T) {
+	expires := time.Date(2026, 8, 13, 0, 10, 0, 0, time.UTC)
+	granted := RefreshResult{
+		FileSystemID:      "fs-1",
+		TokenID:           "token-1",
+		ScopeKind:         "owner",
+		ExpiresAt:         &expires,
+		FSToken:           "drive9_new",
+		CredentialsStored: true,
+		GraceSeconds:      600,
+		PreviousExpiresAt: &expires,
+	}
+	human := granted.Human()
+	for _, want := range []string{
+		"Rotation grace: 600s until 2026-08-13T00:10:00Z",
+		"Expires: 2026-08-13T00:10:00Z",
+		"FS token: drive9_new",
+	} {
+		if !strings.Contains(human, want) {
+			t.Fatalf("human output missing %q:\n%s", want, human)
+		}
+	}
+
+	immediate := granted
+	immediate.GraceSeconds = 0
+	immediate.PreviousExpiresAt = nil
+	human = immediate.Human()
+	if !strings.Contains(human, "Rotation grace: none (the superseded token stopped working at the rotation)") {
+		t.Fatalf("human output = %q, want the no-window wording", human)
+	}
+	if strings.Contains(human, "until") {
+		t.Fatalf("human output = %q, want no deadline without a window", human)
+	}
+}
+
+func TestDryRunRefreshPlansOnlyAPositiveGraceWindow(t *testing.T) {
+	home := t.TempDir()
+	service, profile := tokenTestService(home, "https://fs.test")
+	token := wrappedToken(t, "fs-1", 1)
+
+	withGrace := 10 * time.Minute
+	result, err := service.DryRunRefresh(context.Background(), "ti fs refresh-file-system-token", RefreshOptions{
+		Profile: profile, FileSystemID: "fs-1", Token: token, TokenExplicit: true, Grace: &withGrace,
+	})
+	if err != nil {
+		t.Fatalf("DryRunRefresh(grace): %v", err)
+	}
+	var check *dryrun.Check
+	for i := range result.Checks {
+		if result.Checks[i].Name == "rotation_grace" {
+			check = &result.Checks[i]
+		}
+	}
+	if check == nil {
+		t.Fatalf("checks = %+v, want a rotation_grace plan", result.Checks)
+	}
+	if !strings.Contains(check.Message, "up to 600s") || !strings.Contains(check.Message, "clamps") {
+		t.Fatalf("rotation_grace message = %q", check.Message)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		grace *time.Duration
+	}{
+		{name: "zero window", grace: durationPtr(0)},
+		{name: "omitted", grace: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := service.DryRunRefresh(context.Background(), "ti fs refresh-file-system-token", RefreshOptions{
+				Profile: profile, FileSystemID: "fs-1", Token: token, TokenExplicit: true, Grace: tc.grace,
+			})
+			if err != nil {
+				t.Fatalf("DryRunRefresh(%s): %v", tc.name, err)
+			}
+			for _, check := range result.Checks {
+				if check.Name == "rotation_grace" {
+					t.Fatalf("checks = %+v, want no grace plan for %s", result.Checks, tc.name)
+				}
+			}
+		})
+	}
+
+	tooLong := MaxRefreshGrace + time.Second
+	if _, err := service.DryRunRefresh(context.Background(), "ti fs refresh-file-system-token", RefreshOptions{
+		Profile: profile, FileSystemID: "fs-1", Token: token, TokenExplicit: true, Grace: &tooLong,
+	}); apperr.CodeFor(err) != "fs.token_grace_invalid" {
+		t.Fatalf("error = %v, want fs.token_grace_invalid", err)
+	}
+}
+
+func durationPtr(value time.Duration) *time.Duration { return &value }

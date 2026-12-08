@@ -781,7 +781,9 @@ func (s Service) DryRunRefresh(ctx context.Context, commandPath string, opts Ref
 		return dryrun.Result{}, err
 	}
 	result := tokenDryRun(commandPath, "refresh_file_system_token", http.MethodPost, "/v1/tokens/refresh", resolved.fileSystemID, opts.Profile, endpoint, authz.FSTokenRefresh)
-	if graceSeconds != nil {
+	// A zero window is immediate revocation, not a planned grace period, so it
+	// reports no rotation_grace check and leaves the plain refresh plan.
+	if graceSeconds != nil && *graceSeconds > 0 {
 		result.Checks = append(result.Checks, dryrun.Check{
 			Name:    "rotation_grace",
 			Status:  "passed",
@@ -1238,6 +1240,7 @@ func (r RefreshResult) Human() string {
 		"Token ID: " + r.TokenID,
 		"Scope: " + r.ScopeKind,
 		"Expires: " + formatTokenExpiry(r.ExpiresAt),
+		formatRotationGrace(r.GraceSeconds, r.PreviousExpiresAt),
 		fmt.Sprintf("Credentials stored: %t", r.CredentialsStored),
 		"FS token: " + r.FSToken,
 	}
@@ -1245,6 +1248,20 @@ func (r RefreshResult) Human() string {
 		lines = append(lines, "Recovery path: "+r.RecoveryPath)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// formatRotationGrace renders the window the server granted for the superseded
+// token, so a text-output caller can tell a requested window that was honored,
+// clamped, or granted as none from one it never asked for.
+func formatRotationGrace(graceSeconds int64, previousExpiresAt *time.Time) string {
+	if graceSeconds <= 0 {
+		return "Rotation grace: none (the superseded token stopped working at the rotation)"
+	}
+	line := fmt.Sprintf("Rotation grace: %ds", graceSeconds)
+	if previousExpiresAt != nil {
+		line += " until " + previousExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return line
 }
 
 func formatTokenExpiry(expiresAt *time.Time) string {
