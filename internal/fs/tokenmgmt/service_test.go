@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -409,9 +410,9 @@ func TestLocalRefreshRecoveryWriteFailureReturnsNewSecret(t *testing.T) {
 func TestRefreshNetworkFailureIsAmbiguousAndNotRetried(t *testing.T) {
 	home := t.TempDir()
 	token := wrappedToken(t, "fs-1", 1)
-	requests := 0
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
+		requests.Add(1)
 		hijacker, ok := w.(http.Hijacker)
 		if !ok {
 			t.Fatal("test server does not support hijacking")
@@ -426,8 +427,8 @@ func TestRefreshNetworkFailureIsAmbiguousAndNotRetried(t *testing.T) {
 	defer server.Close()
 	service, profile := tokenTestService(home, server.URL)
 	result, err := service.Refresh(context.Background(), RefreshOptions{Profile: profile, Token: token, TokenExplicit: true})
-	if apperr.CodeFor(err) != "fs.token_refresh_ambiguous" || requests != 1 || result.FSToken != "" {
-		t.Fatalf("Refresh() result=%#v err=%v requests=%d", result, err, requests)
+	if apperr.CodeFor(err) != "fs.token_refresh_ambiguous" || requests.Load() != 1 || result.FSToken != "" {
+		t.Fatalf("Refresh() result=%#v err=%v requests=%d", result, err, requests.Load())
 	}
 }
 

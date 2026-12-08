@@ -2895,6 +2895,10 @@ func TestFSMountPackPathReachesUmount(t *testing.T) {
 func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 	bin := tiBinary(t)
 	home := t.TempDir()
+	// The handler runs on the server goroutine; the test reads what it captured
+	// after the CLI exits, so the capture is mutex-guarded instead of shared
+	// unsynchronized.
+	var eventMu sync.Mutex
 	var eventQuery string
 	var eventAuth [2]string
 	eventServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2902,8 +2906,10 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		eventMu.Lock()
 		eventQuery = r.URL.RawQuery
 		eventAuth = [2]string{r.Header.Get("X-TiDBCloud-Public-Key"), r.Header.Get("X-TiDBCloud-Private-Key")}
+		eventMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"events":[{"id":44,"type":"EventGenerateFilesystemToken","created_at":"2026-11-17T10:05:00.000Z","status":"succeeded","author":"user@example.com","summary":"Filesystem token generated: ci-deploy.","resource":{"kind":"token","id":"token-1","name":"ci-deploy"}},{"id":43,"type":"EventGenerateFilesystemToken","created_at":"2026-11-17T10:05:00.000Z","status":"started","author":"user@example.com","summary":"Generating filesystem token: ci-deploy."}],"total":7,"next_before_id":43}`))
 	}))
@@ -2933,6 +2939,9 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 	events.wantStdoutContains(`"summary": "Filesystem token generated: ci-deploy."`)
 	events.wantStdoutContains(`"total": 7`)
 	events.wantStdoutContains(`"next_before_id": 43`)
+	eventMu.Lock()
+	capturedQuery, capturedAuth := eventQuery, eventAuth
+	eventMu.Unlock()
 	for _, want := range []string{
 		"type=EventGenerateFilesystemToken",
 		"type=EventRevokeFilesystemToken",
@@ -2941,12 +2950,12 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 		"limit=2",
 		"before_id=45",
 	} {
-		if !strings.Contains(eventQuery, want) {
-			t.Fatalf("event query missing %q: %s", want, eventQuery)
+		if !strings.Contains(capturedQuery, want) {
+			t.Fatalf("event query missing %q: %s", want, capturedQuery)
 		}
 	}
-	if eventAuth != [2]string{"events-public", "events-private"} {
-		t.Fatalf("event credential headers = %v, want the profile's TiDB Cloud key pair", eventAuth)
+	if capturedAuth != [2]string{"events-public", "events-private"} {
+		t.Fatalf("event credential headers = %v, want the profile's TiDB Cloud key pair", capturedAuth)
 	}
 
 	eventsText := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
