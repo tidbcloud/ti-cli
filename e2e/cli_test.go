@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1842,9 +1843,12 @@ func TestFSFileSystemTokenLifecycle(t *testing.T) {
 	generatedToken := drive9TestTokenWithVersion("tenant-tokens", 1)
 	refreshedToken := drive9TestTokenWithVersion("tenant-tokens", 2)
 	scopedToken := drive9TestTokenWithVersion("tenant-tokens", 3)
-	remoteRequests := 0
+	// The handler runs on the server goroutine; the test reads the counter after
+	// the CLI exits, so it is atomic rather than plain (pre-existing race the
+	// -race run surfaced, in the suite this PR extends).
+	var remoteRequests atomic.Int32
 	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		remoteRequests++
+		remoteRequests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path != "/v1/tokens/refresh" && !(r.Method == http.MethodPost && r.URL.Path == "/v1/tokens") && r.Header.Get("Authorization") == "" {
 			if r.Header.Get("X-TiDBCloud-Public-Key") != "e2e-public" || r.Header.Get("X-TiDBCloud-Private-Key") != "e2e-private" || r.Header.Get("Authorization") != "" {
@@ -1909,12 +1913,12 @@ func TestFSFileSystemTokenLifecycle(t *testing.T) {
 	missingLifetime.wantExitCode(2)
 	missingLifetime.wantStderrContains("exactly one of --ttl or --no-expiration")
 
-	beforeDryRun := remoteRequests
+	beforeDryRun := remoteRequests.Load()
 	dryRun := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "generate-file-system-token", "--file-system-id", "tenant-tokens", "--token-name", "e2e-owner", "--ttl", "24h", "--dry-run")
 	dryRun.wantExitCode(0)
 	dryRun.wantStdoutNotContains("drive9_")
-	if remoteRequests != beforeDryRun {
-		t.Fatalf("dry-run sent a remote request: before=%d after=%d", beforeDryRun, remoteRequests)
+	if got := remoteRequests.Load(); got != beforeDryRun {
+		t.Fatalf("dry-run sent a remote request: before=%d after=%d", beforeDryRun, got)
 	}
 
 	generated := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "generate-file-system-token", "--file-system-id", "tenant-tokens", "--token-name", "e2e-owner", "--ttl", "24h", "--store-locally", "--query", "fs_token", "--output", "text")
