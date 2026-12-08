@@ -67,9 +67,11 @@ to read it.
   the flag keeps the previous request byte-for-byte, which the server reads as
   immediate revocation. A window above 24h, a negative window, or a sub-second
   window is refused locally with `fs.token_grace_invalid`.
-- The refresh result adds `grace_seconds` and `previous_expires_at`, both empty
-  when no grace was requested, and `--dry-run` reports a `rotation_grace` check
-  when a window is planned.
+- The refresh result always reports `grace_seconds` - the window the server
+  granted, with zero meaning no window - so a script can tell "asked for grace and
+  was granted none" from "did not ask"; `previous_expires_at` is present only when
+  a window exists. `--dry-run` reports a `rotation_grace` check when a window is
+  planned.
 - `list-file-system-events` forwards `--type` (repeatable or comma-joined),
   `--status`, `--author`, `--author-contains`, `--limit` (0..200) and
   `--before-id`, and `--all` walks the cursor. `--status` is validated locally;
