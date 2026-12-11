@@ -333,6 +333,24 @@ ti fs list-file-system-events --file-system-id "$FILE_SYSTEM_ID" \
 
 `--type` is repeatable or comma-joined and is passed through (a newer server may record a type this release does not know), while `--status` is validated locally against `started`, `succeeded`, `failed`, `cancelled` and `skipped`. `--author` matches the recorded author byte-exactly (`user@example.com` for a console user, `apikey-<public key>` or an actor kind otherwise) and `--author-contains` is a case-insensitive substring search. `total` counts the readable events that match the request and does not follow the cursor; `next_before_id` is present only when a full page came back, and `--all` follows it, refusing a cursor that does not advance rather than reporting a partial log as complete. `--limit` accepts 0 to 200 (0 keeps the server's default of 50). Events name the resource they changed (`resource`: a token or an object namespace) when that resource is narrower than the file system itself.
 
+**Backup and restore (`ti fs *-file-system-backup*`).** The admin API keeps logical, per-file-system backups. A backup snapshots the file system's metadata tables in one transaction and pins the objects they reference, so it stays restorable after the live data changes; its retention window belongs to the file system, and a file system that matters can be kept longer than a scratch one. `describe-file-system-backup-setting` reports the effective window and `update-file-system-backup-setting --retention-days N` stores a window of 1-180 days for backups created afterwards.
+
+```shell
+ti fs create-file-system-backup --file-system-id "$FILE_SYSTEM_ID" --wait --query backup_id --output text
+ti fs list-file-system-backups --file-system-id "$FILE_SYSTEM_ID" --limit 20
+ti fs describe-file-system-backup --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id>
+ti fs restore-file-system-backup --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id> \
+  --display-name restored-workspace --wait
+ti fs list-file-system-restore-jobs --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id>
+ti fs delete-file-system-backup --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id> --confirm-backup-id <backup-id>
+```
+
+Backup creation is asynchronous: without `--wait` the command prints the queued state, and the archive becomes restorable only when its status is `ready`. `--wait` follows the job for up to 30 minutes and fails the command on `failed`, reporting the archive record instead of claiming success. Listing is newest-first; `--limit` (1-100) and `--before` page through it, and `--all` walks the `next_before` cursor.
+
+A restore never merges an archive into live data: the backend creates a new file system from the backup and returns it with its one-time owner token, which `ti` stores in the selected profile. The target is active before the worker fences it, so do not write to the restored file system until the restore reports `ready`; an early write can fail the job. Use `--display-name` and `--label` to name it; without them the backend assigns a display name. The archive's source file system may already be deleted - its archive stays listable and restorable - and the command first checks that the archive is `ready` or `materialized`: without `--wait` a running archive is refused locally, with `--wait` it is awaited first. `--wait` then follows the restore to `ready`, `failed` or `rolled_back`; a failed restore keeps the file system it created and the error names it.
+
+A backup that is still running, or still feeding a restore, cannot be deleted, and deletion is irreversible: `delete-file-system-backup` requires `--confirm-backup-id` to repeat the backup ID exactly. All of these commands are control-plane calls authorized with the TiDB Cloud key pair; a file system token cannot read, create, restore or delete archives.
+
 An agent sandbox can then use that existing file system without running `ti configure` or providing TiDB Cloud API keys:
 
 ```shell
@@ -404,6 +422,15 @@ ti fs update-file-system-extract-configuration
 ti fs describe-file-system-embedding-configuration
 ti fs update-file-system-embedding-configuration
 ti fs list-file-system-events
+ti fs create-file-system-backup
+ti fs list-file-system-backups
+ti fs describe-file-system-backup
+ti fs delete-file-system-backup --file-system-id <file-system-id> --backup-id <backup-id> --confirm-backup-id <backup-id>
+ti fs restore-file-system-backup --file-system-id <file-system-id> --backup-id <backup-id> [--display-name <display-name>] [--label <key>=<value>]...
+ti fs list-file-system-restore-jobs
+ti fs describe-file-system-restore-job
+ti fs describe-file-system-backup-setting
+ti fs update-file-system-backup-setting
 ti fs check-file-system
 ti fs copy-file
 ti fs read-file

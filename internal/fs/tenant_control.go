@@ -82,15 +82,9 @@ func (s Service) createFileSystem(ctx context.Context, opts CreateFileSystemOpti
 	if err != nil {
 		return FileSystemResult{}, err
 	}
-	homeDir, err := s.homeDir()
+	homeDir, err := s.prepareCreatedFileSystemStore(opts.Profile)
 	if err != nil {
 		return FileSystemResult{}, err
-	}
-	if err := fscred.MigrateNameRegistry(homeDir, opts.Profile); err != nil {
-		return FileSystemResult{}, apperr.Wrap("fs.credential_store_preflight", "config", 1, "prepare local FS credential storage", err)
-	}
-	if err := fscred.PrepareCredentialStore(homeDir, profileName(opts.Profile)); err != nil {
-		return FileSystemResult{}, apperr.Wrap("fs.credential_store_preflight", "config", 1, "prepare local FS credential storage", err)
 	}
 	response, err := client.CreateAdminTenant(ctx, creds, request)
 	if err != nil {
@@ -115,19 +109,8 @@ func (s Service) createFileSystem(ctx context.Context, opts CreateFileSystemOpti
 		FileSystemID: fileSystemID, DisplayName: effectiveTenantDisplayName(fileSystemID, response.DisplayName), Labels: cloneLabels(response.Labels),
 		RegionCode: regionCode, FSToken: response.APIKey, Status: status,
 	}
-	storeErr := fscred.WithCredentialLock(ctx, homeDir, profileName(opts.Profile), fileSystemID, func() error {
-		_, err := fscred.StoreCredentialRecord(homeDir, opts.Profile, fscred.Credential{
-			FileSystemID:   fileSystemID,
-			RegionCode:     regionCode,
-			ServiceAddress: endpoint.BaseURL,
-			APIKey:         response.APIKey,
-		}, false)
-		return err
-	})
-	if storeErr != nil {
-		if s.Stderr != nil {
-			_, _ = fmt.Fprintf(s.Stderr, "ti [WARNING]: file system %s was created, but its one-time token could not be stored locally: %s\n", fileSystemID, apperr.MessageFor(storeErr))
-		}
+	stored := s.storeCreatedFileSystemCredentials(ctx, opts.Profile, homeDir, fileSystemID, regionCode, endpoint.BaseURL, response.APIKey)
+	if !stored {
 		return result, nil
 	}
 	result.CredentialsStored = true
@@ -138,6 +121,47 @@ func (s Service) createFileSystem(ctx context.Context, opts CreateFileSystemOpti
 		result.Status = "ready"
 	}
 	return result, nil
+}
+
+// prepareCreatedFileSystemStore migrates and prepares the local credential
+// store before a tenant is created, so a credential-store failure happens
+// before the remote mutation instead of after it.
+func (s Service) prepareCreatedFileSystemStore(profile *config.Profile) (string, error) {
+	homeDir, err := s.homeDir()
+	if err != nil {
+		return "", err
+	}
+	if err := fscred.MigrateNameRegistry(homeDir, profile); err != nil {
+		return "", apperr.Wrap("fs.credential_store_preflight", "config", 1, "prepare local FS credential storage", err)
+	}
+	if err := fscred.PrepareCredentialStore(homeDir, profileName(profile)); err != nil {
+		return "", apperr.Wrap("fs.credential_store_preflight", "config", 1, "prepare local FS credential storage", err)
+	}
+	return homeDir, nil
+}
+
+// storeCreatedFileSystemCredentials persists the one-time owner token returned
+// by a successful tenant create, so a new file system is usable from this
+// machine without importing the token separately. A local write failure does not
+// roll back the remote resource: it is reported as a warning and the caller
+// keeps the token in its result, because it cannot be read again.
+func (s Service) storeCreatedFileSystemCredentials(ctx context.Context, profile *config.Profile, homeDir, fileSystemID, regionCode, serviceAddress, apiKey string) bool {
+	storeErr := fscred.WithCredentialLock(ctx, homeDir, profileName(profile), fileSystemID, func() error {
+		_, err := fscred.StoreCredentialRecord(homeDir, profile, fscred.Credential{
+			FileSystemID:   fileSystemID,
+			RegionCode:     regionCode,
+			ServiceAddress: serviceAddress,
+			APIKey:         apiKey,
+		}, false)
+		return err
+	})
+	if storeErr != nil {
+		if s.Stderr != nil {
+			_, _ = fmt.Fprintf(s.Stderr, "ti [WARNING]: file system %s was created, but its one-time token could not be stored locally: %s\n", fileSystemID, apperr.MessageFor(storeErr))
+		}
+		return false
+	}
+	return true
 }
 
 func (s Service) listFileSystems(ctx context.Context, opts ListFileSystemsOptions) (ListFileSystemsResult, error) {

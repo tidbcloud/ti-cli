@@ -110,6 +110,15 @@ Implemented:
 - `ti fs generate-file-system-scoped-token`
 - `ti fs list-file-system-tokens`
 - `ti fs list-file-system-events`
+- `ti fs create-file-system-backup`
+- `ti fs list-file-system-backups`
+- `ti fs describe-file-system-backup`
+- `ti fs delete-file-system-backup`
+- `ti fs restore-file-system-backup`
+- `ti fs list-file-system-restore-jobs`
+- `ti fs describe-file-system-restore-job`
+- `ti fs describe-file-system-backup-setting`
+- `ti fs update-file-system-backup-setting`
 - `ti fs enable-file-system-token`
 - `ti fs disable-file-system-token`
 - `ti fs delete-file-system-token`
@@ -438,6 +447,28 @@ Follow these rules unless `docs/priciples.md` is updated:
   no display name), is checked before profile and credential loading, and is
   matched against the remote display name before the irreversible delete
   request. Deletion has no backend recovery period.
+- `ti fs create-file-system-backup --wait` waits up to 30 minutes for the
+  archive to be `ready`. A failed backup fails the command and keeps the
+  archive record; a timeout reports the last observed state and the inspection
+  command. Waiting never deletes or recreates an archive.
+- `ti fs restore-file-system-backup` creates the file system from the archive:
+  the backend provisions it and returns its one-time owner token, which the
+  command stores in the selected profile (and returns as `target_fs_token` only
+  when that local write fails). `--display-name` and `--label` are optional.
+  The source file system may already be deleted: its archive stays listable and
+  restorable. The target is active before the worker fences it, so the command
+  must say that the restored file system is not to be written to until the
+  restore is `ready`. The command refuses to queue a restore while the archive is not
+  `ready` or `materialized` (with `--wait` it awaits the archive first), and
+  `--wait` follows the job to `ready`, `failed` or `rolled_back` (up to 30
+  minutes). A failed restore keeps the created file system; the error names it.
+- Backup retention belongs to the file system, never to an organization:
+  `update-file-system-backup-setting --retention-days` accepts 1-180 and applies
+  only to backups created afterwards.
+- `ti fs delete-file-system-backup` requires `--confirm-backup-id` to repeat the
+  backup ID exactly, checked before profile and credential loading. The server
+  refuses to delete a running archive or one with an active restore, and a
+  deleted archive has no recovery period.
 - `ti fs mount-file-system` and `ti fs-vault mount-vault` are background-only
   public commands. They wait for readiness, return a structured result, and
   persist a local mount locator for the matching unmount command. Do not expose
@@ -705,6 +736,15 @@ Registered command surface:
 - `ti fs generate-file-system-scoped-token`
 - `ti fs list-file-system-tokens`
 - `ti fs list-file-system-events`
+- `ti fs create-file-system-backup`
+- `ti fs list-file-system-backups`
+- `ti fs describe-file-system-backup`
+- `ti fs delete-file-system-backup`
+- `ti fs restore-file-system-backup`
+- `ti fs list-file-system-restore-jobs`
+- `ti fs describe-file-system-restore-job`
+- `ti fs describe-file-system-backup-setting`
+- `ti fs update-file-system-backup-setting`
 - `ti fs enable-file-system-token`
 - `ti fs disable-file-system-token`
 - `ti fs delete-file-system-token`
