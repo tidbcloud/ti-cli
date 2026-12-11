@@ -333,7 +333,7 @@ ti fs list-file-system-events --file-system-id "$FILE_SYSTEM_ID" \
 
 `--type` is repeatable or comma-joined and is passed through (a newer server may record a type this release does not know), while `--status` is validated locally against `started`, `succeeded`, `failed`, `cancelled` and `skipped`. `--author` matches the recorded author byte-exactly (`user@example.com` for a console user, `apikey-<public key>` or an actor kind otherwise) and `--author-contains` is a case-insensitive substring search. `total` counts the readable events that match the request and does not follow the cursor; `next_before_id` is present only when a full page came back, and `--all` follows it, refusing a cursor that does not advance rather than reporting a partial log as complete. `--limit` accepts 0 to 200 (0 keeps the server's default of 50). Events name the resource they changed (`resource`: a token or an object namespace) when that resource is narrower than the file system itself.
 
-**Backup and restore (`ti fs *-file-system-backup*`).** The admin API keeps logical, per-file-system backups. A backup snapshots the file system's metadata tables in one transaction and pins the objects they reference, so it stays restorable after the live data changes; its retention window belongs to the file system, and a file system that matters can be kept longer than a scratch one. `describe-file-system-backup-setting` reports the effective window and whether it came from the file system or the built-in default, `update-file-system-backup-setting --retention-days N` stores a window of 1-180 days for backups created afterwards, and `clear-file-system-backup-setting` drops the stored value so the built-in default applies again.
+**Backup and restore (`ti fs *-file-system-backup*`).** The admin API keeps logical, per-file-system backups. A backup snapshots the file system's metadata tables in one transaction and pins the objects they reference, so it stays restorable after the live data changes; its retention window belongs to the file system, and a file system that matters can be kept longer than a scratch one. `describe-file-system-backup-setting` reports the effective window and `update-file-system-backup-setting --retention-days N` stores a window of 1-180 days for backups created afterwards.
 
 ```shell
 ti fs create-file-system-backup --file-system-id "$FILE_SYSTEM_ID" --wait --query backup_id --output text
@@ -341,7 +341,7 @@ ti fs list-file-system-backups --file-system-id "$FILE_SYSTEM_ID" --limit 20
 ti fs describe-file-system-backup --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id>
 ti fs restore-file-system-backup --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id> \
   --display-name restored-workspace --wait
-ti fs list-file-system-restores --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id>
+ti fs list-file-system-restore-jobs --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id>
 ti fs delete-file-system-backup --file-system-id "$FILE_SYSTEM_ID" --backup-id <backup-id> --confirm-backup-id <backup-id>
 ```
 
@@ -427,11 +427,10 @@ ti fs list-file-system-backups
 ti fs describe-file-system-backup
 ti fs delete-file-system-backup --file-system-id <file-system-id> --backup-id <backup-id> --confirm-backup-id <backup-id>
 ti fs restore-file-system-backup --file-system-id <file-system-id> --backup-id <backup-id> [--display-name <display-name>] [--label <key>=<value>]...
-ti fs list-file-system-restores
-ti fs describe-file-system-restore
+ti fs list-file-system-restore-jobs
+ti fs describe-file-system-restore-job
 ti fs describe-file-system-backup-setting
 ti fs update-file-system-backup-setting
-ti fs clear-file-system-backup-setting
 ti fs check-file-system
 ti fs copy-file
 ti fs read-file

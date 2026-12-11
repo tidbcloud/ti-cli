@@ -35,7 +35,6 @@ const (
 	FSRestoreCreate         Permission = "fs.restore.create"
 	FSBackupSettingRead     Permission = "fs.backup_setting.read"
 	FSBackupSettingUpdate   Permission = "fs.backup_setting.update"
-	FSBackupSettingDelete   Permission = "fs.backup_setting.delete"
 	FSTokenList             Permission = "fs.token.list"
 	FSTokenGenerate         Permission = "fs.token.generate"
 	FSTokenIssueScoped      Permission = "fs.token.issue_scoped"
@@ -79,11 +78,10 @@ var commandPermissions = map[string]Permission{
 	"ti fs describe-file-system-backup":                  FSBackupRead,
 	"ti fs delete-file-system-backup":                    FSBackupDelete,
 	"ti fs restore-file-system-backup":                   FSRestoreCreate,
-	"ti fs list-file-system-restores":                    FSRestoreRead,
-	"ti fs describe-file-system-restore":                 FSRestoreRead,
+	"ti fs list-file-system-restore-jobs":                FSRestoreRead,
+	"ti fs describe-file-system-restore-job":             FSRestoreRead,
 	"ti fs describe-file-system-backup-setting":          FSBackupSettingRead,
 	"ti fs update-file-system-backup-setting":            FSBackupSettingUpdate,
-	"ti fs clear-file-system-backup-setting":             FSBackupSettingDelete,
 	"ti fs generate-file-system-token":                   FSTokenGenerate,
 	"ti fs generate-file-system-scoped-token":            FSTokenIssueScoped,
 	"ti fs list-file-system-tokens":                      FSTokenList,

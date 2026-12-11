@@ -989,7 +989,6 @@ func newFSCommand(info version.Info) *cobra.Command {
 		newFSDescribeFileSystemRestoreCommand(info),
 		newFSDescribeFileSystemBackupSettingCommand(info),
 		newFSUpdateFileSystemBackupSettingCommand(info),
-		newFSClearFileSystemBackupSettingCommand(info),
 		newFSEnableFileSystemTokenCommand(info),
 		newFSDisableFileSystemTokenCommand(info),
 		newFSDeleteFileSystemTokenCommand(info),
@@ -1026,8 +1025,8 @@ func newFSCommand(info version.Info) *cobra.Command {
 		"describe-file-system-embedding-configuration", "update-file-system-embedding-configuration",
 		"list-file-system-events",
 		"create-file-system-backup", "list-file-system-backups", "describe-file-system-backup", "delete-file-system-backup",
-		"restore-file-system-backup", "list-file-system-restores", "describe-file-system-restore",
-		"describe-file-system-backup-setting", "update-file-system-backup-setting", "clear-file-system-backup-setting",
+		"restore-file-system-backup", "list-file-system-restore-jobs", "describe-file-system-restore-job",
+		"describe-file-system-backup-setting", "update-file-system-backup-setting",
 	}, tokenCommands...)
 	addFSSelectorFlags(commands, selectorExclusions...)
 	addFSAuthFlags(commands,
@@ -1056,11 +1055,10 @@ func newFSCommand(info version.Info) *cobra.Command {
 		"describe-file-system-backup",
 		"delete-file-system-backup",
 		"restore-file-system-backup",
-		"list-file-system-restores",
-		"describe-file-system-restore",
+		"list-file-system-restore-jobs",
+		"describe-file-system-restore-job",
 		"describe-file-system-backup-setting",
 		"update-file-system-backup-setting",
-		"clear-file-system-backup-setting",
 	)
 	cmd.AddCommand(commands...)
 	return cmd
@@ -1437,7 +1435,7 @@ func newFSRestoreFileSystemBackupCommand(info version.Info) *cobra.Command {
 		Use:   "restore-file-system-backup",
 		Short: "Create a file system from a backup.",
 		Long: "Create a file system from one backup. The backend provisions the new file system in the same organization, restores the archive into it, and returns the created file system with its one-time owner token, which ti stores in the selected profile. " +
-			"Use --display-name and --label to name it; without them the backend assigns a display name. Do not write to the restored file system until the restore reports ready: the target is active before the worker fences it, and an early write can fail the job. A restore never merges an archive into live data, and a deleted source file system's backup stays restorable. " +
+			"Use --display-name and --label to name it; without them the backend assigns a display name. The created file system is restoring until the job finishes, so it refuses reads and writes and the returned token is unusable until the restore reports ready. A restore never merges an archive into live data, and a deleted source file system's backup stays restorable. " +
 			"Without --wait the command returns as soon as the restore is queued.",
 		Mutation:   mutatingCommand,
 		Permission: authz.FSRestoreCreate,
@@ -1477,8 +1475,8 @@ func newFSRestoreFileSystemBackupCommand(info version.Info) *cobra.Command {
 
 func newFSListFileSystemRestoresCommand(info version.Info) *cobra.Command {
 	cmd := newControlPlaneCommand(controlPlaneCommandSpec{
-		Use:        "list-file-system-restores",
-		Short:      "List the restores of one file system backup, newest first.",
+		Use:        "list-file-system-restore-jobs",
+		Short:      "List the restore jobs of one file system backup, newest first.",
 		Mutation:   readOnlyCommand,
 		Permission: authz.FSRestoreRead,
 		Run: func(ctx commandContext) (any, error) {
@@ -1495,15 +1493,15 @@ func newFSListFileSystemRestoresCommand(info version.Info) *cobra.Command {
 		},
 	}, info)
 	cmd.Flags().String("file-system-id", "", "The file system that owns the backup. Requires TiDB Cloud API credentials.")
-	cmd.Flags().String("backup-id", "", "The backup whose restores are listed.")
+	cmd.Flags().String("backup-id", "", "The backup whose restore jobs are listed.")
 	markUsageRequired(cmd, "file-system-id", "backup-id")
 	return cmd
 }
 
 func newFSDescribeFileSystemRestoreCommand(info version.Info) *cobra.Command {
 	cmd := newControlPlaneCommand(controlPlaneCommandSpec{
-		Use:        "describe-file-system-restore",
-		Short:      "Describe one restore of a file system backup.",
+		Use:        "describe-file-system-restore-job",
+		Short:      "Describe one restore job of a file system backup.",
 		Mutation:   readOnlyCommand,
 		Permission: authz.FSRestoreRead,
 		Run: func(ctx commandContext) (any, error) {
@@ -1520,8 +1518,8 @@ func newFSDescribeFileSystemRestoreCommand(info version.Info) *cobra.Command {
 		},
 	}, info)
 	cmd.Flags().String("file-system-id", "", "The file system that owns the backup. Requires TiDB Cloud API credentials.")
-	cmd.Flags().String("backup-id", "", "The backup that owns the restore.")
-	cmd.Flags().String("restore-id", "", "The restore ID, as reported by restore-file-system-backup or list-file-system-restores.")
+	cmd.Flags().String("backup-id", "", "The backup that owns the restore job.")
+	cmd.Flags().String("restore-id", "", "The restore ID, as reported by restore-file-system-backup or list-file-system-restore-jobs.")
 	markUsageRequired(cmd, "file-system-id", "backup-id", "restore-id")
 	return cmd
 }
@@ -1586,44 +1584,6 @@ func newFSUpdateFileSystemBackupSettingCommand(info version.Info) *cobra.Command
 	cmd.Flags().String("file-system-id", "", "The file system whose backup setting is updated. Requires TiDB Cloud API credentials.")
 	cmd.Flags().Int32("retention-days", 0, "How many days a backup created after this call is kept (1-180).")
 	markUsageRequired(cmd, "file-system-id", "retention-days")
-	return cmd
-}
-
-func newFSClearFileSystemBackupSettingCommand(info version.Info) *cobra.Command {
-	cmd := newControlPlaneCommand(controlPlaneCommandSpec{
-		Use:   "clear-file-system-backup-setting",
-		Short: "Clear the stored backup setting of one file system.",
-		Long: "Clear the stored backup setting of one file system, so every group falls back to its built-in default. Clearing is not the same as storing the current default: " +
-			"a default that changes later does not change a stored value, and is exactly what a cleared setting follows again.",
-		Mutation:   mutatingCommand,
-		Permission: authz.FSBackupSettingDelete,
-		Run: func(ctx commandContext) (any, error) {
-			opts, err := fsClearFileSystemBackupSettingOptions(ctx)
-			if err != nil {
-				return nil, err
-			}
-			service, profile, err := fsTIServiceAndProfile(ctx)
-			if err != nil {
-				return nil, err
-			}
-			opts.Profile = profile
-			return service.ClearFileSystemBackupSetting(ctx.cmd.Context(), opts)
-		},
-		DryRun: func(ctx commandContext) (dryrun.Result, error) {
-			opts, err := fsClearFileSystemBackupSettingOptions(ctx)
-			if err != nil {
-				return dryrun.Result{}, err
-			}
-			service, profile, err := fsTIServiceAndProfile(ctx)
-			if err != nil {
-				return dryrun.Result{}, err
-			}
-			opts.Profile = profile
-			return service.DryRunClearFileSystemBackupSetting(ctx.cmd.Context(), ctx.CommandPath(), opts)
-		},
-	}, info)
-	cmd.Flags().String("file-system-id", "", "The file system whose backup setting is cleared. Requires TiDB Cloud API credentials.")
-	markUsageRequired(cmd, "file-system-id")
 	return cmd
 }
 
@@ -1749,14 +1709,6 @@ func fsDescribeFileSystemRestoreOptions(ctx commandContext) (tifs.DescribeFileSy
 		return tifs.DescribeFileSystemRestoreOptions{}, err
 	}
 	return tifs.DescribeFileSystemRestoreOptions{FileSystemID: opts.FileSystemID, BackupID: opts.BackupID, RestoreID: restoreID}, nil
-}
-
-func fsClearFileSystemBackupSettingOptions(ctx commandContext) (tifs.ClearFileSystemBackupSettingOptions, error) {
-	fileSystemID, err := ctx.StringFlag("file-system-id")
-	if err != nil {
-		return tifs.ClearFileSystemBackupSettingOptions{}, err
-	}
-	return tifs.ClearFileSystemBackupSettingOptions{FileSystemID: fileSystemID}, nil
 }
 
 func fsFileSystemBackupSettingOptions(ctx commandContext) (tifs.DescribeFileSystemBackupSettingOptions, error) {

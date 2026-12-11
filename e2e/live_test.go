@@ -321,10 +321,9 @@ func TestLiveFSCommandSurface(t *testing.T) {
 		{"fs", "hardlink", "help"}, {"fs", "grep", "help"}, {"fs", "find", "help"},
 		{"fs", "create-file-system-backup", "help"}, {"fs", "list-file-system-backups", "help"},
 		{"fs", "describe-file-system-backup", "help"}, {"fs", "delete-file-system-backup", "help"},
-		{"fs", "restore-file-system-backup", "help"}, {"fs", "list-file-system-restores", "help"},
-		{"fs", "describe-file-system-restore", "help"},
+		{"fs", "restore-file-system-backup", "help"}, {"fs", "list-file-system-restore-jobs", "help"},
+		{"fs", "describe-file-system-restore-job", "help"},
 		{"fs", "describe-file-system-backup-setting", "help"}, {"fs", "update-file-system-backup-setting", "help"},
-		{"fs", "clear-file-system-backup-setting", "help"},
 		{"fs", "generate-file-system-token", "help"}, {"fs", "list-file-system-tokens", "help"},
 		{"fs", "generate-file-system-scoped-token", "help"},
 		{"fs", "enable-file-system-token", "help"}, {"fs", "disable-file-system-token", "help"},
@@ -347,7 +346,6 @@ func TestLiveFSCommandSurface(t *testing.T) {
 		{"fs", "delete-file-system-backup", "--file-system-id", selected.FSTenantID, "--backup-id", "bk_00000000000000000000000000000000", "--confirm-backup-id", "bk_00000000000000000000000000000000"},
 		{"fs", "restore-file-system-backup", "--file-system-id", selected.FSTenantID, "--backup-id", "bk_00000000000000000000000000000000", "--display-name", "ti-e2e-dry-run-restored", "--wait"},
 		{"fs", "update-file-system-backup-setting", "--file-system-id", selected.FSTenantID, "--retention-days", "14"},
-		{"fs", "clear-file-system-backup-setting", "--file-system-id", selected.FSTenantID},
 		{"fs", "enable-file-system-token", "--file-system-id", selected.FSTenantID, "--token-id", "00000000-0000-0000-0000-000000000000"},
 		{"fs", "disable-file-system-token", "--file-system-id", selected.FSTenantID, "--token-id", "00000000-0000-0000-0000-000000000000"},
 		{"fs", "delete-file-system-token", "--file-system-id", selected.FSTenantID, "--token-id", "00000000-0000-0000-0000-000000000000"},
@@ -392,8 +390,8 @@ func TestLiveFSCommandSurface(t *testing.T) {
 		{"fs", "describe-file-system-embedding-configuration", "--file-system-id", selected.FSTenantID},
 		{"fs", "list-file-system-backups", "--file-system-id", selected.FSTenantID},
 		{"fs", "describe-file-system-backup", "--file-system-id", selected.FSTenantID, "--backup-id", "bk_00000000000000000000000000000000"},
-		{"fs", "list-file-system-restores", "--file-system-id", selected.FSTenantID, "--backup-id", "bk_00000000000000000000000000000000"},
-		{"fs", "describe-file-system-restore", "--file-system-id", selected.FSTenantID, "--backup-id", "bk_00000000000000000000000000000000", "--restore-id", "rs_00000000000000000000000000000000"},
+		{"fs", "list-file-system-restore-jobs", "--file-system-id", selected.FSTenantID, "--backup-id", "bk_00000000000000000000000000000000"},
+		{"fs", "describe-file-system-restore-job", "--file-system-id", selected.FSTenantID, "--backup-id", "bk_00000000000000000000000000000000", "--restore-id", "rs_00000000000000000000000000000000"},
 		{"fs", "describe-file-system-backup-setting", "--file-system-id", selected.FSTenantID},
 		{"fs", "read-file"}, {"fs", "list-files"}, {"fs", "describe-file"},
 		{"fs", "search-file-content"}, {"fs", "find-files"}, {"fs", "list-layers"},
@@ -598,14 +596,6 @@ func TestLiveFSBackupRestore(t *testing.T) {
 	updated := runTI(t, bin, "--profile", profileName, "fs", "update-file-system-backup-setting", "--file-system-id", selected.FSTenantID, "--retention-days", "14")
 	updated.wantExitCode(0)
 	updated.wantStdoutContains(`"days": 14`)
-	updated.wantStdoutContains(`"source": "tenant"`)
-	updated.wantStdoutContains(`"tenant_days": 14`)
-	t.Cleanup(func() {
-		cleared := runTI(t, bin, "--profile", profileName, "fs", "clear-file-system-backup-setting", "--file-system-id", selected.FSTenantID)
-		if cleared.exitCode != 0 {
-			cleared.fail("clear the backup setting after the live backup run")
-		}
-	})
 
 	created := runTI(t, bin, "--profile", profileName, "fs", "create-file-system-backup", "--file-system-id", selected.FSTenantID, "--wait")
 	created.wantExitCode(0)
@@ -687,13 +677,13 @@ func TestLiveFSBackupRestore(t *testing.T) {
 	target.wantStdoutContains(`"status": "active"`)
 	target.wantStdoutContains(`"has_local_token": true`)
 
-	restores := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-restores", "--file-system-id", selected.FSTenantID, "--backup-id", backup.BackupID)
+	restores := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-restore-jobs", "--file-system-id", selected.FSTenantID, "--backup-id", backup.BackupID)
 	restores.wantExitCode(0)
 	restores.wantStdoutContains(`"restore_id": "` + restoreResult.RestoreID + `"`)
 	restores.wantStdoutContains(`"status": "ready"`)
 	restores.wantStdoutContains(`"target_file_system_id": "` + restoreResult.TargetFileSystemID + `"`)
 
-	restoreDescribe := runTI(t, bin, "--profile", profileName, "fs", "describe-file-system-restore",
+	restoreDescribe := runTI(t, bin, "--profile", profileName, "fs", "describe-file-system-restore-job",
 		"--file-system-id", selected.FSTenantID, "--backup-id", backup.BackupID, "--restore-id", restoreResult.RestoreID, "--output", "text")
 	restoreDescribe.wantExitCode(0)
 	restoreDescribe.wantStdoutContains("Restore ID: " + restoreResult.RestoreID)

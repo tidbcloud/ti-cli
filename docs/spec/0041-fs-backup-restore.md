@@ -10,12 +10,12 @@ the cross-platform vet pass.
 
 Live verification of the current contract is **pending**: it requires a
 deployment whose admin API serves the restore endpoint that creates its target
-(`POST /v1/admin/tenants/{id}/backups/{backup_id}/restores` with
-`{display_name, label}` and `target_api_key` in the response) and keeps a
+(`POST /v1/admin/tenants/{id}/backups/{backup_id}/restore-jobs` with
+`{display_name, label}` and a `target` file system with `api_key` in the response) and keeps a
 deleted tenant's archive readable. The earlier staging run on 2026-12-11
 verified the previous contract (a required existing target); it is not evidence
 for this one. Keep this spec outside `done/` until the re-run is recorded here:
-`make live-e2e-fs` against such a deployment, plus one restore whose source file
+`make live-e2e-fs` against a deployment with `tidbcloud/fs#475`, plus one restore whose source file
 system has already been deleted.
 
 ## Goal
@@ -32,12 +32,12 @@ retention policy, or a local backup store:
    Restoring into a live file system has no correct answer, so the backend
    provisions a new file system and restores into it; the command stores the
    created file system's one-time owner token.
-4. `ti fs list-file-system-restores` / `describe-file-system-restore` report
-   the restore jobs of one archive.
+4. `ti fs list-file-system-restore-jobs` / `describe-file-system-restore-job`
+   report the restore jobs of one archive, with the source and target file
+   systems.
 5. `ti fs describe-file-system-backup-setting` /
-   `update-file-system-backup-setting` / `clear-file-system-backup-setting`
-   read and write the tenant-owned retention window that decides how long a new
-   archive lives.
+   `update-file-system-backup-setting` read and write the tenant-owned retention
+   window that decides how long a new archive lives.
 6. `ti fs delete-file-system-backup` removes an archive, requiring an explicit
    confirmation because deletion is irreversible.
 
@@ -63,9 +63,9 @@ organization-level value must never silently override it.
 
 In scope:
 
-- Ten control-plane commands under `ti fs`: create, list, describe and delete
-  an archive; restore an archive; list and describe restores; describe, update
-  and clear the backup setting.
+- Nine control-plane commands under `ti fs`: create, list, describe and delete
+  an archive; restore an archive; list and describe restore jobs; describe and
+  update the backup setting.
 - Local validation of file system, backup and restore IDs, the retention
   window, the pagination limit and the `--before` cursor, so a malformed request
   is a usage error instead of a server round trip.
@@ -97,11 +97,10 @@ ti fs describe-file-system-backup --file-system-id <id> --backup-id <id>
 ti fs delete-file-system-backup --file-system-id <id> --backup-id <id> --confirm-backup-id <id>
 ti fs restore-file-system-backup --file-system-id <id> --backup-id <id> \
   [--display-name <name>] [--label k=v]... [--wait]
-ti fs list-file-system-restores --file-system-id <id> --backup-id <id>
-ti fs describe-file-system-restore --file-system-id <id> --backup-id <id> --restore-id <id>
+ti fs list-file-system-restore-jobs --file-system-id <id> --backup-id <id>
+ti fs describe-file-system-restore-job --file-system-id <id> --backup-id <id> --restore-id <id>
 ti fs describe-file-system-backup-setting --file-system-id <id>
 ti fs update-file-system-backup-setting --file-system-id <id> --retention-days N
-ti fs clear-file-system-backup-setting --file-system-id <id>
 ```
 
 Every command takes `--file-system-id` explicitly. These are control-plane
@@ -144,20 +143,19 @@ implicit-resource-selection flag families.
 
 ### Restore target
 
-- The backend creates the file system: `POST .../restores` carries only
-  `display_name` and `label`, and its response adds `target_tenant_id`,
-  `target_display_name` and the created file system's one-time
-  `target_api_key`. There is no existing-target mode, so a restore can never
-  merge an archive into live metadata.
+- The backend creates the file system: `POST .../restore-jobs` carries only
+  `display_name` and `label`, and its response is the restore job with `source`
+  and `target` file system objects (`tenant_id`, `display_name`) plus the
+  target's one-time `api_key`. There is no existing-target mode, so a restore
+  can never merge an archive into live metadata.
 - The created file system is a normal tenant in the same organization. Its
   display name and labels are optional; without a name the backend assigns one.
   Names and labels are validated locally with the same rules as
   `create-file-system`, so a malformed metadata value is a usage error.
 - The command stores the returned owner token in the selected profile. The
-  created file system stays `active` until a worker fences it for the restore,
-  so the restored file system must not be used until the restore reports
-  `ready`; a write before or during the restore can fail the job. If the local
-  token write fails, the command warns, reports
+  created file system is restoring until the job finishes: like provisioning, it
+  refuses reads and writes, so the token is unusable until the restore reports
+  `ready`. If the local token write fails, the command warns, reports
   `target_credentials_stored: false`, and returns the token as
   `target_fs_token` - it is the only copy and cannot be read again.
 - The source file system may be `active`, `read_only` or `deleted`. A deleted
@@ -167,9 +165,9 @@ implicit-resource-selection flag families.
   proceed unless it is `ready` or `materialized`. Without `--wait` that is a
   failure; with `--wait` the command first follows the archive to a restorable
   state.
-- The worker waits for a server-created target to become `active` before fencing
-  it, so a restore accepted while the target is still provisioning is not failed
-  by a startup race.
+- The worker waits for a server-created target to reach `restoring` before it
+  starts, so a restore accepted while the target is still provisioning is not
+  failed by a startup race.
 - A failed restore never deletes the created file system: the command keeps
   naming it, and deleting it is the caller's decision.
 - `--wait` polls the restore every 5 seconds for up to 30 minutes until `ready`,
@@ -190,16 +188,12 @@ implicit-resource-selection flag families.
 
 ### Backup setting
 
-- `describe-file-system-backup-setting` reads the effective setting: the window
-  a backup created now would get, its `source` (`tenant` or `default`), the
-  stored `tenant_days` when present, and the built-in `default_days`.
+- `describe-file-system-backup-setting` reads the effective setting: `days`, the
+  window a backup created now gets.
 - `update-file-system-backup-setting --retention-days N` accepts 1-180, refuses
   anything else locally, and applies only to backups created after the call. It
-  never rewrites the retention of existing archives.
-- `clear-file-system-backup-setting` sends `DELETE` and then reads the effective
-  setting again, so the result is actionable (`retention.source` becomes
-  `default`). If that follow-up read fails, the error states that the clear
-  itself succeeded.
+  never rewrites the retention of existing archives. The setting is written and
+  read, not deleted: a caller that wants a different window sets one.
 
 ### Output
 
@@ -210,13 +204,13 @@ implicit-resource-selection flag families.
   `created_at`, `updated_at`, `expires_at`, `materialized_at` and `last_error`.
   The product calls the owner a file system even though the server field is
   `tenant_id`.
-- Restore JSON carries `file_system_id` (the archive's file system),
-  `backup_id`, `restore_id`, `target_file_system_id`, `status`, `phase`,
-  `created_by`, `created_at`, `updated_at`, `completed_at` and `last_error`.
-  A restore result adds `target_display_name`, `target_credentials_stored` and,
-  only when the token could not be stored, `target_fs_token`.
-- The backup setting JSON preserves the server's named group:
-  `{file_system_id, retention: {days, source, tenant_days?, default_days}}`.
+- Restore JSON carries `file_system_id` and `source_display_name` (the archive's
+  file system), `backup_id`, `restore_id`, `target_file_system_id`,
+  `target_display_name`, `status`, `phase`, `created_by`, `created_at`,
+  `updated_at`, `completed_at` and `last_error`. A restore result adds
+  `target_credentials_stored` and, only when the token could not be stored,
+  `target_fs_token`.
+- The backup setting JSON is `{file_system_id, retention: {days}}`.
 - Text rendering pairs with the JSON: a detail block for one record, a tabwriter
   table for lists, and a footer that names the row count and the next-page
   cursor.
@@ -225,8 +219,8 @@ implicit-resource-selection flag families.
 
 ### Dry run
 
-Every mutating command supports `--dry-run`: create, delete, restore, update the
-setting and clear the setting. Each plan validates local flags and credentials,
+Every mutating command supports `--dry-run`: create, delete, restore and update
+the setting. Each plan validates local flags and credentials,
 resolves the region, and reports a request summary plus checks
 (`config_and_credentials`, `endpoint_selection`, `permission_requirement`,
 `file_system_id`, and the command-specific `backup_id`, `delete_confirmation`,
@@ -283,18 +277,16 @@ of the CLI.
 | `GET` | `/v1/admin/tenants/{id}/backups?limit&before` | `list-file-system-backups` |
 | `GET` | `/v1/admin/tenants/{id}/backups/{backup_id}` | `describe-file-system-backup` |
 | `DELETE` | `/v1/admin/tenants/{id}/backups/{backup_id}` | `delete-file-system-backup` |
-| `POST` | `/v1/admin/tenants/{id}/backups/{backup_id}/restores` | `restore-file-system-backup` |
-| `GET` | `/v1/admin/tenants/{id}/backups/{backup_id}/restores` | `list-file-system-restores` |
-| `GET` | `/v1/admin/tenants/{id}/backups/{backup_id}/restores/{restore_id}` | `describe-file-system-restore` |
+| `POST` | `/v1/admin/tenants/{id}/backups/{backup_id}/restore-jobs` | `restore-file-system-backup` |
+| `GET` | `/v1/admin/tenants/{id}/backups/{backup_id}/restore-jobs` | `list-file-system-restore-jobs` |
+| `GET` | `/v1/admin/tenants/{id}/backups/{backup_id}/restore-jobs/{restore_id}` | `describe-file-system-restore-job` |
 | `GET` | `/v1/admin/tenants/{id}/backup-setting` | `describe-file-system-backup-setting` |
 | `PUT` | `/v1/admin/tenants/{id}/backup-setting` | `update-file-system-backup-setting` |
-| `DELETE` | `/v1/admin/tenants/{id}/backup-setting` | `clear-file-system-backup-setting` |
 
 The restore request body is `{"display_name": "<name>", "label": {...}}`; both
-fields are optional, and the create response adds `target_display_name` and the
-one-time `target_api_key`. The setting update
-body is `{"retention": {"days": <1-180>}}`. Both `DELETE` endpoints answer
-`204` with no body.
+fields are optional, and the create response adds the target's one-time
+`api_key`. The setting update body is `{"retention": {"days": <1-180>}}`. The
+backup `DELETE` answers `204` with no body.
 
 ## Package Design
 
@@ -361,8 +353,8 @@ delete confirmation. This spec is the requirement record.
   metadata usage errors; server conflict surfaced unchanged; failed and
   timed-out jobs keep the target in their structured result; the token returned
   when local storage fails; a response without a token rejected.
-- Setting: default/set/clear round trip, validation, clear-then-read.
-- Dry runs: request summary and check names for all five plans, zero requests.
+- Setting: default/set round trip and validation.
+- Dry runs: request summary and check names for all four plans, zero requests.
 - Rendering: detail blocks, tables, footers, and the created-target lines.
 - Error mapping: nested-resource names and passthrough for transport errors.
 
@@ -373,8 +365,8 @@ API: create+wait, list pagination (`--limit`/`--before`/`--all`), describe,
 delete gate and deletion, restore whose response names the created target
 (asserting the CLI made no tenant-create request and stored the token, proven by
 `describe-file-system`), the non-restorable archive guard, the setting
-default/set/clear, usage errors with zero requests, read-only `--dry-run`
-rejection, and all five dry-run plans.
+default/set, usage errors with zero requests, read-only `--dry-run`
+rejection, and all four dry-run plans.
 
 ### Live E2E
 
@@ -382,7 +374,7 @@ rejection, and all five dry-run plans.
 setting, creates an archive with `--wait`, describes and lists it, restores with
 `--wait` (the backend creates the target), verifies the created target is active
 with local credentials, lists and describes the restore, then deletes the
-archive, confirms the archive is gone, clears the setting, and deletes only the
+archive, confirms the archive is gone, and deletes only the
 target file system it created. Re-run it against a deployment that serves the
 current restore contract before moving this spec to `done/`.
 

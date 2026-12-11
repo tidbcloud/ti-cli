@@ -121,11 +121,6 @@ type UpdateFileSystemBackupSettingOptions struct {
 	RetentionDays int
 }
 
-type ClearFileSystemBackupSettingOptions struct {
-	Profile      *config.Profile
-	FileSystemID string
-}
-
 // FileSystemBackup is one backup as the product shows it. The server names the
 // owner tenant; the product calls it a file system, so the JSON carries
 // file_system_id.
@@ -161,12 +156,15 @@ type DeleteFileSystemBackupResult struct {
 }
 
 // FileSystemRestore is one restore job. FileSystemID is the source archive's
-// file system; TargetFileSystemID is the tenant the rows land in.
+// file system and TargetFileSystemID the file system the job created; the
+// display names make a job readable without another lookup.
 type FileSystemRestore struct {
 	FileSystemID       string     `json:"file_system_id"`
+	SourceDisplayName  string     `json:"source_display_name,omitempty"`
 	BackupID           string     `json:"backup_id"`
 	RestoreID          string     `json:"restore_id"`
 	TargetFileSystemID string     `json:"target_file_system_id"`
+	TargetDisplayName  string     `json:"target_display_name,omitempty"`
 	Status             string     `json:"status"`
 	Phase              string     `json:"phase,omitempty"`
 	CreatedBy          string     `json:"created_by,omitempty"`
@@ -187,7 +185,6 @@ type ListFileSystemRestoresResult struct {
 // be stored locally: it is the only copy of a secret that cannot be read again.
 type RestoreFileSystemBackupResult struct {
 	FileSystemRestore
-	TargetDisplayName       string `json:"target_display_name,omitempty"`
 	TargetCredentialsStored bool   `json:"target_credentials_stored"`
 	TargetFSToken           string `json:"target_fs_token,omitempty"`
 }
@@ -201,14 +198,8 @@ type BackupSetting struct {
 }
 
 type BackupRetention struct {
-	// Days is the window a backup created now would get.
+	// Days is the window a backup created now gets.
 	Days int `json:"days"`
-	// Source is "tenant" when the tenant set the window, "default" otherwise.
-	Source string `json:"source"`
-	// TenantDays is the stored setting; absent when there is none.
-	TenantDays *int `json:"tenant_days,omitempty"`
-	// DefaultDays is the built-in window the tenant falls back to.
-	DefaultDays int `json:"default_days"`
 }
 
 // CreateFileSystemBackup queues a backup and, with --wait, follows it until it
@@ -359,17 +350,17 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if err != nil {
 		return result, mapBackupError(err, fileSystemID, backupID, "")
 	}
-	if created.TargetTenantID == "" {
+	if created.Target.TenantID == "" {
 		return result, apiContractError("restore response did not include a target tenant_id", nil)
 	}
-	if strings.TrimSpace(created.TargetAPIKey) == "" {
-		return result, apperr.New("fs.restore_token_missing", "api", 1, fmt.Sprintf("restore %q of backup %q was accepted, but the response did not include the created file system's one-time owner token; inspect the restore with ti fs describe-file-system-restore --file-system-id %s --backup-id %s --restore-id %s and rotate a token with the returned file system %s", created.RestoreID, backupID, fileSystemID, backupID, created.RestoreID, created.TargetTenantID))
+	if strings.TrimSpace(created.Target.APIKey) == "" {
+		return result, apperr.New("fs.restore_token_missing", "api", 1, fmt.Sprintf("restore %q of backup %q was accepted, but the response did not include the created file system's one-time owner token; inspect the restore with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s and rotate a token with the returned file system %s", created.RestoreID, backupID, fileSystemID, backupID, created.RestoreID, created.Target.TenantID))
 	}
 	result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
-	result.TargetDisplayName = effectiveTenantDisplayName(created.TargetTenantID, created.TargetDisplayName)
-	result.TargetCredentialsStored = s.storeCreatedFileSystemCredentials(ctx, opts.Profile, homeDir, created.TargetTenantID, endpoint.RegionCode, endpoint.BaseURL, created.TargetAPIKey)
+	result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
+	result.TargetCredentialsStored = s.storeCreatedFileSystemCredentials(ctx, opts.Profile, homeDir, created.Target.TenantID, endpoint.RegionCode, endpoint.BaseURL, created.Target.APIKey)
 	if !result.TargetCredentialsStored {
-		result.TargetFSToken = created.TargetAPIKey
+		result.TargetFSToken = created.Target.APIKey
 	}
 	if !opts.Wait {
 		return result, nil
@@ -381,6 +372,17 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 		return result, restoreFailedError(result)
 	default:
 		restore, waitErr := s.waitForRestoreReady(ctx, client, creds, fileSystemID, backupID, result.RestoreID)
+		// The job read does not carry the create-only token, and an older/mined row may
+		// omit the target name: keep what the create response established.
+		if restore.TargetFileSystemID == "" {
+			restore.TargetFileSystemID = result.TargetFileSystemID
+		}
+		if restore.TargetDisplayName == "" {
+			restore.TargetDisplayName = result.TargetDisplayName
+		}
+		if restore.SourceDisplayName == "" {
+			restore.SourceDisplayName = result.SourceDisplayName
+		}
 		result.FileSystemRestore = restore
 		if waitErr != nil {
 			return result, withPartialResult(waitErr, result)
@@ -390,15 +392,15 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 }
 
 func (s Service) ListFileSystemRestores(ctx context.Context, opts ListFileSystemRestoresOptions) (ListFileSystemRestoresResult, error) {
-	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "list-file-system-restores")
+	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "list-file-system-restore-jobs")
 	if err != nil {
 		return ListFileSystemRestoresResult{}, err
 	}
-	backupID, err := backupIDFlag(opts.BackupID, "list-file-system-restores")
+	backupID, err := backupIDFlag(opts.BackupID, "list-file-system-restore-jobs")
 	if err != nil {
 		return ListFileSystemRestoresResult{}, err
 	}
-	client, creds, _, err := s.backupClient(ctx, opts.Profile, authz.FSRestoreRead, "list file system backup restores")
+	client, creds, _, err := s.backupClient(ctx, opts.Profile, authz.FSRestoreRead, "list file system restore jobs")
 	if err != nil {
 		return ListFileSystemRestoresResult{}, err
 	}
@@ -414,15 +416,15 @@ func (s Service) ListFileSystemRestores(ctx context.Context, opts ListFileSystem
 }
 
 func (s Service) DescribeFileSystemRestore(ctx context.Context, opts DescribeFileSystemRestoreOptions) (FileSystemRestore, error) {
-	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "describe-file-system-restore")
+	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "describe-file-system-restore-job")
 	if err != nil {
 		return FileSystemRestore{}, err
 	}
-	backupID, err := backupIDFlag(opts.BackupID, "describe-file-system-restore")
+	backupID, err := backupIDFlag(opts.BackupID, "describe-file-system-restore-job")
 	if err != nil {
 		return FileSystemRestore{}, err
 	}
-	restoreID, err := restoreIDFlag(opts.RestoreID, "describe-file-system-restore")
+	restoreID, err := restoreIDFlag(opts.RestoreID, "describe-file-system-restore-job")
 	if err != nil {
 		return FileSystemRestore{}, err
 	}
@@ -470,29 +472,6 @@ func (s Service) UpdateFileSystemBackupSetting(ctx context.Context, opts UpdateF
 	setting, err := client.UpdateAdminBackupSetting(ctx, creds, fileSystemID, opts.RetentionDays)
 	if err != nil {
 		return BackupSetting{}, mapBackupError(err, fileSystemID, "", "")
-	}
-	return mapAdminBackupSetting(fileSystemID, setting), nil
-}
-
-// ClearFileSystemBackupSetting removes the stored setting so every group falls
-// back to its built-in default. The result reports the effective setting after
-// the clear, which is what a script needs; a failed follow-up read reports that
-// the clear itself succeeded.
-func (s Service) ClearFileSystemBackupSetting(ctx context.Context, opts ClearFileSystemBackupSettingOptions) (BackupSetting, error) {
-	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "clear-file-system-backup-setting")
-	if err != nil {
-		return BackupSetting{}, err
-	}
-	client, creds, _, err := s.backupClient(ctx, opts.Profile, authz.FSBackupSettingDelete, "clear a file system backup setting")
-	if err != nil {
-		return BackupSetting{}, err
-	}
-	if err := client.ClearAdminBackupSetting(ctx, creds, fileSystemID); err != nil {
-		return BackupSetting{}, mapBackupError(err, fileSystemID, "", "")
-	}
-	setting, err := client.GetAdminBackupSetting(ctx, creds, fileSystemID)
-	if err != nil {
-		return BackupSetting{FileSystemID: fileSystemID}, apperr.Wrap("fs.backup_setting_read_after_clear", "api", 1, fmt.Sprintf("the backup setting of file system %q was cleared, but reading the effective setting failed", fileSystemID), err)
 	}
 	return mapAdminBackupSetting(fileSystemID, setting), nil
 }
@@ -591,7 +570,7 @@ func (s Service) DryRunRestoreFileSystemBackup(ctx context.Context, commandPath 
 		"restore_file_system_backup",
 		dryrun.RequestSummary{
 			Method:      http.MethodPost,
-			Path:        "/v1/admin/tenants/" + fileSystemID + "/backups/" + backupID + "/restores",
+			Path:        "/v1/admin/tenants/" + fileSystemID + "/backups/" + backupID + "/restore-jobs",
 			Body:        request,
 			Description: "authenticated with the selected profile's TiDB Cloud API-key headers",
 		},
@@ -625,30 +604,6 @@ func (s Service) DryRunUpdateFileSystemBackupSetting(ctx context.Context, comman
 		dryrun.Check{Name: "permission_requirement", Status: "passed", Message: string(authz.FSBackupSettingUpdate)},
 		dryrun.Check{Name: "file_system_id", Status: "passed", Message: fileSystemID},
 		dryrun.Check{Name: "retention_window", Status: "passed", Message: fmt.Sprintf("%d days (accepted range %d..%d)", opts.RetentionDays, minBackupRetentionDays, maxBackupRetentionDays)},
-	), nil
-}
-
-func (s Service) DryRunClearFileSystemBackupSetting(ctx context.Context, commandPath string, opts ClearFileSystemBackupSettingOptions) (dryrun.Result, error) {
-	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "clear-file-system-backup-setting")
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	_, _, endpoint, err := s.backupClient(ctx, opts.Profile, authz.FSBackupSettingDelete, "clear a file system backup setting")
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	return dryrun.New(
-		commandPath,
-		"clear_file_system_backup_setting",
-		dryrun.RequestSummary{
-			Method:      http.MethodDelete,
-			Path:        "/v1/admin/tenants/" + fileSystemID + "/backup-setting",
-			Description: "normal execution removes the stored setting, so every group falls back to its built-in default; it is not the same as storing the current default",
-		},
-		dryrun.Check{Name: "config_and_credentials", Status: "passed", Message: fmt.Sprintf("profile %q loaded", profileName(opts.Profile))},
-		endpointDryRunCheck(endpoint, nil),
-		dryrun.Check{Name: "permission_requirement", Status: "passed", Message: string(authz.FSBackupSettingDelete)},
-		dryrun.Check{Name: "file_system_id", Status: "passed", Message: fileSystemID},
 	), nil
 }
 
@@ -875,7 +830,7 @@ func backupWaitContextError(parent, waitCtx context.Context, backupID, fileSyste
 }
 
 func restoreWaitContextError(parent, waitCtx context.Context, fileSystemID, backupID, restoreID string, timeout time.Duration) error {
-	return waitContextError(parent, waitCtx, fmt.Sprintf("restore %q of backup %q in file system %q did not finish within %s; it may still be running; inspect it with ti fs describe-file-system-restore --file-system-id %s --backup-id %s --restore-id %s", restoreID, backupID, fileSystemID, timeout, fileSystemID, backupID, restoreID))
+	return waitContextError(parent, waitCtx, fmt.Sprintf("restore %q of backup %q in file system %q did not finish within %s; it may still be running; inspect it with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s", restoreID, backupID, fileSystemID, timeout, fileSystemID, backupID, restoreID))
 }
 
 func (s Service) backupWaitTimeout() time.Duration {
@@ -905,7 +860,7 @@ func mapBackupError(err error, fileSystemID, backupID, restoreID string) error {
 	case http.StatusNotFound:
 		switch {
 		case restoreID != "":
-			return apperr.Wrap("fs.restore_not_found", "api", 1, fmt.Sprintf("restore %q of backup %q was not found in file system %q; list restores with ti fs list-file-system-restores --file-system-id %s --backup-id %s", restoreID, backupID, fileSystemID, fileSystemID, backupID), err)
+			return apperr.Wrap("fs.restore_not_found", "api", 1, fmt.Sprintf("restore %q of backup %q was not found in file system %q; list restore jobs with ti fs list-file-system-restore-jobs --file-system-id %s --backup-id %s", restoreID, backupID, fileSystemID, fileSystemID, backupID), err)
 		case backupID != "":
 			return apperr.Wrap("fs.backup_not_found", "api", 1, fmt.Sprintf("backup %q was not found in file system %q; list backups with ti fs list-file-system-backups --file-system-id %s", backupID, fileSystemID, fileSystemID), err)
 		default:
@@ -949,11 +904,17 @@ func mapAdminBackup(fileSystemID string, backup apifs.AdminBackup) FileSystemBac
 }
 
 func mapAdminRestore(fileSystemID string, restore apifs.AdminRestore) FileSystemRestore {
+	sourceID := restore.Source.TenantID
+	if sourceID == "" {
+		sourceID = fileSystemID
+	}
 	return FileSystemRestore{
-		FileSystemID:       fileSystemID,
+		FileSystemID:       sourceID,
+		SourceDisplayName:  restore.Source.DisplayName,
 		BackupID:           restore.BackupID,
 		RestoreID:          restore.RestoreID,
-		TargetFileSystemID: restore.TargetTenantID,
+		TargetFileSystemID: restore.Target.TenantID,
+		TargetDisplayName:  restore.Target.DisplayName,
 		Status:             restore.Status,
 		Phase:              restore.Phase,
 		CreatedBy:          restore.CreatedBy,
@@ -970,12 +931,7 @@ func mapAdminBackupSetting(fileSystemID string, setting apifs.AdminBackupSetting
 	}
 	return BackupSetting{
 		FileSystemID: setting.TenantID,
-		Retention: BackupRetention{
-			Days:        setting.Retention.Days,
-			Source:      setting.Retention.Source,
-			TenantDays:  setting.Retention.TenantDays,
-			DefaultDays: setting.Retention.DefaultDays,
-		},
+		Retention:    BackupRetention{Days: setting.Retention.Days},
 	}
 }
 
@@ -1035,12 +991,19 @@ func (r ListFileSystemBackupsResult) Human() string {
 	return out.String()
 }
 
+func restoreFileSystemLabel(id, displayName string) string {
+	if displayName == "" {
+		return id
+	}
+	return id + " (" + displayName + ")"
+}
+
 func (r FileSystemRestore) Human() string {
 	lines := []string{
-		"File system ID: " + r.FileSystemID,
+		"Source file system ID: " + restoreFileSystemLabel(r.FileSystemID, r.SourceDisplayName),
 		"Backup ID: " + r.BackupID,
 		"Restore ID: " + r.RestoreID,
-		"Target file system ID: " + r.TargetFileSystemID,
+		"Target file system ID: " + restoreFileSystemLabel(r.TargetFileSystemID, r.TargetDisplayName),
 		"Status: " + r.Status,
 	}
 	if r.Phase != "" {
@@ -1061,9 +1024,6 @@ func (r FileSystemRestore) Human() string {
 
 func (r RestoreFileSystemBackupResult) Human() string {
 	lines := []string{r.FileSystemRestore.Human()}
-	if r.TargetDisplayName != "" {
-		lines = append(lines, "Target display name: "+r.TargetDisplayName)
-	}
 	lines = append(lines, fmt.Sprintf("Target credentials stored: %t", r.TargetCredentialsStored))
 	if r.TargetFSToken != "" {
 		lines = append(lines, "Target FS token: "+r.TargetFSToken)
@@ -1077,13 +1037,16 @@ func (r ListFileSystemRestoresResult) Human() string {
 	}
 	var out strings.Builder
 	writer := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(writer, "RESTORE_ID\tSTATUS\tTARGET\tCREATED\tCOMPLETED")
+	_, _ = fmt.Fprintln(writer, "RESTORE_ID\tSTATUS\tSOURCE\tTARGET\tCREATED\tCOMPLETED")
 	for _, restore := range r.Restores {
 		completed := "-"
 		if restore.CompletedAt != nil {
 			completed = formatTime(*restore.CompletedAt)
 		}
-		_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", restore.RestoreID, restore.Status, restore.TargetFileSystemID, formatTime(restore.CreatedAt), completed)
+		_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\n", restore.RestoreID, restore.Status,
+			restoreFileSystemLabel(restore.FileSystemID, restore.SourceDisplayName),
+			restoreFileSystemLabel(restore.TargetFileSystemID, restore.TargetDisplayName),
+			formatTime(restore.CreatedAt), completed)
 	}
 	_ = writer.Flush()
 	_, _ = fmt.Fprintf(&out, "Shown %d restore(s) of backup %s.", len(r.Restores), r.BackupID)
@@ -1099,20 +1062,10 @@ func (r DeleteFileSystemBackupResult) Human() string {
 }
 
 func (r BackupSetting) Human() string {
-	source := "built-in default"
-	if r.Retention.Source == "tenant" {
-		source = "set on this file system"
-	}
-	lines := []string{
+	return strings.Join([]string{
 		"File system ID: " + r.FileSystemID,
 		fmt.Sprintf("Retention days: %d", r.Retention.Days),
-		"Retention source: " + source,
-	}
-	if r.Retention.TenantDays != nil {
-		lines = append(lines, fmt.Sprintf("Tenant retention days: %d", *r.Retention.TenantDays))
-	}
-	lines = append(lines, fmt.Sprintf("Default retention days: %d", r.Retention.DefaultDays))
-	return strings.Join(lines, "\n")
+	}, "\n")
 }
 
 // formatTime renders a timestamp in UTC at second precision. Backup and restore

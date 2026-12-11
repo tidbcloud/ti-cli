@@ -367,7 +367,7 @@ func restoreTestHandler(t *testing.T, polls *int) http.HandlerFunc {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1":
 			writeAdminJSON(t, w, http.StatusOK, readyBackup())
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1/restores":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs":
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode restore body: %v", err)
@@ -378,18 +378,18 @@ func restoreTestHandler(t *testing.T, polls *int) http.HandlerFunc {
 				t.Errorf("restore body = %#v", body)
 			}
 			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
-				"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1",
-				"target_tenant_id": "tenant-new", "target_display_name": "restored-workspace",
-				"target_api_key": "restored-owner-token", "status": "pending",
+				"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending",
+				"source":     map[string]any{"tenant_id": "tenant-1", "display_name": "source-workspace"},
+				"target":     map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace", "api_key": "restored-owner-token"},
 				"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1/restores/rs_1":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs/rs_1":
 			*polls++
 			if *polls < 2 {
-				writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "status": "copying_objects", "phase": "objects", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+				writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "copying_objects", "phase": "objects", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
 				return
 			}
-			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "status": "ready", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z", "completed_at": "2026-12-02T00:10:00Z"})
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "ready", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z", "completed_at": "2026-12-02T00:10:00Z"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
 		}
@@ -424,9 +424,9 @@ func TestRestoreFileSystemBackupCreatesTargetAndStoresToken(t *testing.T) {
 	// archive, queue the restore, and follow the job.
 	want := []string{
 		"GET /v1/admin/tenants/tenant-1/backups/bk_1",
-		"POST /v1/admin/tenants/tenant-1/backups/bk_1/restores",
-		"GET /v1/admin/tenants/tenant-1/backups/bk_1/restores/rs_1",
-		"GET /v1/admin/tenants/tenant-1/backups/bk_1/restores/rs_1",
+		"POST /v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs",
+		"GET /v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs/rs_1",
+		"GET /v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs/rs_1",
 	}
 	got := log.list()
 	if len(got) != len(want) {
@@ -493,11 +493,11 @@ func TestRestoreFileSystemBackupWaitsForARunningBackupWhenAsked(t *testing.T) {
 				status = "ready"
 			}
 			writeAdminJSON(t, w, http.StatusOK, map[string]any{"backup_id": "bk_1", "tenant_id": "tenant-1", "status": status, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"})
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restores"):
-			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "target_display_name": "restored-workspace", "target_api_key": "owner-token", "status": "pending", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restores/rs_1"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restore-jobs"):
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace", "api_key": "owner-token"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restore-jobs/rs_1"):
 			restorePolls++
-			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "status": "ready", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "ready", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
 		}
@@ -551,7 +551,7 @@ func TestRestoreFileSystemBackupKeepsTheServerConflict(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
 			writeAdminJSON(t, w, http.StatusOK, readyBackup())
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restores"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restore-jobs"):
 			writeAdminJSON(t, w, http.StatusConflict, map[string]any{"error": "tenant is deleting and cannot be restored from", "code": "conflict"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
@@ -575,10 +575,10 @@ func TestRestoreFileSystemBackupFailedJobKeepsTheTargetItCreated(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
 			writeAdminJSON(t, w, http.StatusOK, readyBackup())
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restores"):
-			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "target_display_name": "restored-workspace", "target_api_key": "owner-token", "status": "pending", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restores/rs_1"):
-			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "status": "failed", "last_error": "restore target is not empty", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restore-jobs"):
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace", "api_key": "owner-token"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restore-jobs/rs_1"):
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "failed", "last_error": "restore target is not empty", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
 		}
@@ -605,10 +605,10 @@ func TestRestoreFileSystemBackupWaitTimeoutKeepsTheRestoreRecord(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
 			writeAdminJSON(t, w, http.StatusOK, readyBackup())
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restores"):
-			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "target_display_name": "restored-workspace", "target_api_key": "owner-token", "status": "pending", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restores/rs_1"):
-			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "status": "loading_rows", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restore-jobs"):
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace", "api_key": "owner-token"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restore-jobs/rs_1"):
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "loading_rows", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
 		}
@@ -622,7 +622,7 @@ func TestRestoreFileSystemBackupWaitTimeoutKeepsTheRestoreRecord(t *testing.T) {
 	if got := apperr.CodeFor(err); got != "fs.operation_wait_timeout" {
 		t.Fatalf("code = %q", got)
 	}
-	if !strings.Contains(apperr.MessageFor(err), "describe-file-system-restore") {
+	if !strings.Contains(apperr.MessageFor(err), "describe-file-system-restore-job") {
 		t.Fatalf("message = %q", apperr.MessageFor(err))
 	}
 	partial := err.(interface{ StructuredResult() any }).StructuredResult().(RestoreFileSystemBackupResult)
@@ -640,7 +640,7 @@ func TestRestoreFileSystemBackupReturnsTheTokenWhenStorageFails(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
 			writeAdminJSON(t, w, http.StatusOK, readyBackup())
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restores"):
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restore-jobs"):
 			// Break the credential store after the preflight, so the created token
 			// cannot be written. The command must still hand it back.
 			root := filepath.Join(profile.HomeDir, ".ti", "fs_credentials")
@@ -649,7 +649,7 @@ func TestRestoreFileSystemBackupReturnsTheTokenWhenStorageFails(t *testing.T) {
 				t.Errorf("break credential store: %v", err)
 				return
 			}
-			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "target_display_name": "restored-workspace", "target_api_key": "owner-token", "status": "pending", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace", "api_key": "owner-token"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
 		}
@@ -677,8 +677,8 @@ func TestRestoreFileSystemBackupRejectsAResponseWithoutAToken(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
 			writeAdminJSON(t, w, http.StatusOK, readyBackup())
-		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restores"):
-			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "source_tenant_id": "tenant-1", "target_tenant_id": "tenant-new", "status": "pending", "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restore-jobs"):
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
 		}
@@ -707,10 +707,10 @@ func TestBackupSettingRoundTrip(t *testing.T) {
 		case http.MethodGet:
 			reads++
 			if reads == 1 {
-				writeAdminJSON(t, w, http.StatusOK, map[string]any{"tenant_id": "tenant-1", "retention": map[string]any{"days": 7, "source": "default", "default_days": 7}})
+				writeAdminJSON(t, w, http.StatusOK, map[string]any{"tenant_id": "tenant-1", "retention": map[string]any{"days": 7}})
 				return
 			}
-			writeAdminJSON(t, w, http.StatusOK, map[string]any{"tenant_id": "tenant-1", "retention": map[string]any{"days": 7, "source": "default", "default_days": 7}})
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{"tenant_id": "tenant-1", "retention": map[string]any{"days": 7}})
 		case http.MethodPut:
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -721,9 +721,7 @@ func TestBackupSettingRoundTrip(t *testing.T) {
 			if retention["days"] != float64(21) || len(body) != 1 {
 				t.Errorf("setting body = %#v", body)
 			}
-			writeAdminJSON(t, w, http.StatusOK, map[string]any{"tenant_id": "tenant-1", "retention": map[string]any{"days": 21, "source": "tenant", "tenant_days": 21, "default_days": 7}})
-		case http.MethodDelete:
-			w.WriteHeader(http.StatusNoContent)
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{"tenant_id": "tenant-1", "retention": map[string]any{"days": 21}})
 		default:
 			t.Errorf("unexpected method %s", r.Method)
 		}
@@ -733,28 +731,19 @@ func TestBackupSettingRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if setting.Retention.Source != "default" || setting.Retention.Days != 7 || setting.Retention.TenantDays != nil {
+	if setting.Retention.Days != 7 {
 		t.Fatalf("default setting = %#v", setting)
 	}
 	updated, err := service.UpdateFileSystemBackupSetting(context.Background(), UpdateFileSystemBackupSettingOptions{Profile: profile, FileSystemID: "tenant-1", RetentionDays: 21})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Retention.Source != "tenant" || updated.Retention.TenantDays == nil || *updated.Retention.TenantDays != 21 {
+	if updated.Retention.Days != 21 {
 		t.Fatalf("updated setting = %#v", updated)
-	}
-	cleared, err := service.ClearFileSystemBackupSetting(context.Background(), ClearFileSystemBackupSettingOptions{Profile: profile, FileSystemID: "tenant-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cleared.Retention.Source != "default" || cleared.Retention.Days != 7 {
-		t.Fatalf("cleared setting = %#v", cleared)
 	}
 	want := []string{
 		"GET /v1/admin/tenants/tenant-1/backup-setting",
 		"PUT /v1/admin/tenants/tenant-1/backup-setting",
-		"DELETE /v1/admin/tenants/tenant-1/backup-setting",
-		"GET /v1/admin/tenants/tenant-1/backup-setting",
 	}
 	got := log.list()
 	if len(got) != len(want) {
@@ -813,7 +802,7 @@ func TestBackupDryRunsDescribeTheRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restore.Request.Method != http.MethodPost || restore.Request.Path != "/v1/admin/tenants/tenant-1/backups/bk_1/restores" {
+	if restore.Request.Method != http.MethodPost || restore.Request.Path != "/v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs" {
 		t.Fatalf("restore dry-run = %#v", restore)
 	}
 	body, ok := restore.Request.Body.(apifs.AdminRestoreCreateRequest)
@@ -831,13 +820,6 @@ func TestBackupDryRunsDescribeTheRequest(t *testing.T) {
 	}
 	assertDryRunChecks(t, setting, "retention_window")
 
-	clear, err := service.DryRunClearFileSystemBackupSetting(context.Background(), "ti fs clear-file-system-backup-setting", ClearFileSystemBackupSettingOptions{Profile: profile, FileSystemID: "tenant-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if clear.Request.Method != http.MethodDelete || clear.Request.Path != "/v1/admin/tenants/tenant-1/backup-setting" {
-		t.Fatalf("clear setting dry-run = %#v", clear)
-	}
 	if got := log.list(); len(got) != 0 {
 		t.Fatalf("requests = %#v", got)
 	}
@@ -921,22 +903,18 @@ func TestBackupHumanRendering(t *testing.T) {
 		}
 	}
 
-	createdTarget := RestoreFileSystemBackupResult{FileSystemRestore: restore, TargetDisplayName: "restored-workspace", TargetCredentialsStored: true}
+	restore.TargetDisplayName = "restored-workspace"
+	createdTarget := RestoreFileSystemBackupResult{FileSystemRestore: restore, TargetCredentialsStored: true}
 	createdText := createdTarget.Human()
-	for _, want := range []string{"Target display name: restored-workspace", "Target credentials stored: true"} {
+	for _, want := range []string{"Target file system ID: tenant-2 (restored-workspace)", "Target credentials stored: true"} {
 		if !strings.Contains(createdText, want) {
 			t.Fatalf("created-target text missing %q:\n%s", want, createdText)
 		}
 	}
 
-	tenantDays := 30
-	setting := BackupSetting{FileSystemID: "tenant-1", Retention: BackupRetention{Days: 30, Source: "tenant", TenantDays: &tenantDays, DefaultDays: 7}}
-	defaultSetting := BackupSetting{FileSystemID: "tenant-1", Retention: BackupRetention{Days: 7, Source: "default", DefaultDays: 7}}
-	if text := setting.Human(); !strings.Contains(text, "Retention source: set on this file system") || !strings.Contains(text, "Tenant retention days: 30") {
-		t.Fatalf("tenant setting text = %q", text)
-	}
-	if text := defaultSetting.Human(); !strings.Contains(text, "Retention source: built-in default") || strings.Contains(text, "Tenant retention days") {
-		t.Fatalf("default setting text = %q", text)
+	setting := BackupSetting{FileSystemID: "tenant-1", Retention: BackupRetention{Days: 30}}
+	if text := setting.Human(); !strings.Contains(text, "Retention days: 30") || strings.Contains(text, "source") {
+		t.Fatalf("setting text = %q", text)
 	}
 	if text := (DeleteFileSystemBackupResult{FileSystemID: "tenant-1", BackupID: "bk_1", Status: "deleted"}).Human(); !strings.Contains(text, "Status: deleted") {
 		t.Fatalf("delete text = %q", text)

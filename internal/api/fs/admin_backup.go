@@ -39,23 +39,28 @@ type AdminBackupListResponse struct {
 	NextBefore *time.Time    `json:"next_before,omitempty"`
 }
 
-// AdminRestore is one restore job of a backup into another tenant.
+// AdminRestoreFileSystem names one side of a restore job. APIKey is present only
+// on the create response: it is the created file system's one-time owner token.
+type AdminRestoreFileSystem struct {
+	TenantID    string `json:"tenant_id"`
+	DisplayName string `json:"display_name,omitempty"`
+	APIKey      string `json:"api_key,omitempty"`
+}
+
+// AdminRestore is one restore job of a backup. It names the file system the
+// archive came from and the file system the job created.
 type AdminRestore struct {
-	RestoreID      string     `json:"restore_id"`
-	BackupID       string     `json:"backup_id"`
-	SourceTenantID string     `json:"source_tenant_id"`
-	TargetTenantID string     `json:"target_tenant_id"`
-	Status         string     `json:"status"`
-	Phase          string     `json:"phase,omitempty"`
-	CreatedBy      string     `json:"created_by,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	CompletedAt    *time.Time `json:"completed_at,omitempty"`
-	LastError      string     `json:"last_error,omitempty"`
-	// TargetDisplayName and TargetAPIKey are present only on the create
-	// response. The key is the created file system's one-time owner token.
-	TargetDisplayName string `json:"target_display_name,omitempty"`
-	TargetAPIKey      string `json:"target_api_key,omitempty"`
+	RestoreID   string                 `json:"restore_id"`
+	BackupID    string                 `json:"backup_id"`
+	Source      AdminRestoreFileSystem `json:"source"`
+	Target      AdminRestoreFileSystem `json:"target"`
+	Status      string                 `json:"status"`
+	Phase       string                 `json:"phase,omitempty"`
+	CreatedBy   string                 `json:"created_by,omitempty"`
+	CreatedAt   time.Time              `json:"created_at"`
+	UpdatedAt   time.Time              `json:"updated_at"`
+	CompletedAt *time.Time             `json:"completed_at,omitempty"`
+	LastError   string                 `json:"last_error,omitempty"`
 }
 
 type AdminRestoreListResponse struct {
@@ -71,15 +76,9 @@ type AdminRestoreCreateRequest struct {
 }
 
 // AdminBackupRetention is the retention group of a backup setting: the window a
-// new backup gets and where that window came from.
+// new backup gets.
 type AdminBackupRetention struct {
 	Days int `json:"days"`
-	// Source is "tenant" when the tenant set the window, "default" otherwise.
-	Source string `json:"source"`
-	// TenantDays is the stored setting; absent when there is none.
-	TenantDays *int `json:"tenant_days,omitempty"`
-	// DefaultDays is the built-in window a tenant falls back to.
-	DefaultDays int `json:"default_days"`
 }
 
 type AdminBackupSetting struct {
@@ -87,8 +86,7 @@ type AdminBackupSetting struct {
 	Retention AdminBackupRetention `json:"retention"`
 }
 
-// AdminBackupRetentionUpdate sets the tenant's retention window. Clearing the
-// setting is a DELETE, so a request always carries a real window.
+// AdminBackupRetentionUpdate sets the tenant's retention window.
 type AdminBackupRetentionUpdate struct {
 	Days int `json:"days"`
 }
@@ -149,7 +147,7 @@ func adminBackupRestoresPath(tenantID, backupID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return base + "/restores", nil
+	return base + "/restore-jobs", nil
 }
 
 func adminBackupRestorePath(tenantID, backupID, restoreID string) (string, error) {
@@ -350,20 +348,4 @@ func (c *Client) UpdateAdminBackupSetting(ctx context.Context, creds TiDBCloudCr
 		return AdminBackupSetting{}, err
 	}
 	return response, nil
-}
-
-// ClearAdminBackupSetting removes the setting the tenant stored, so every group
-// falls back to its built-in default. The server answers 204 even when the
-// tenant had none.
-func (c *Client) ClearAdminBackupSetting(ctx context.Context, creds TiDBCloudCredentials, tenantID string) error {
-	target, err := adminBackupSettingPath(tenantID)
-	if err != nil {
-		return err
-	}
-	req, err := c.api.NewRequest(ctx, http.MethodDelete, target, nil)
-	if err != nil {
-		return err
-	}
-	setTiDBCloudCredentialHeaders(req, creds)
-	return c.api.DoJSON(req, nil)
 }

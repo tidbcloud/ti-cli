@@ -48,7 +48,7 @@ func TestAdminBackupClientContracts(t *testing.T) {
 			_, _ = w.Write([]byte(`{"backup_id":"bk_2","tenant_id":"tenant-1","status":"ready","created_at":"2026-11-30T00:00:00Z","updated_at":"2026-11-30T00:05:00Z","row_count":12,"object_count":1,"object_bytes":2048,"last_error":""}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_2":
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_2/restores":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_2/restore-jobs":
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode restore body: %v", err)
@@ -59,13 +59,13 @@ func TestAdminBackupClientContracts(t *testing.T) {
 				t.Errorf("restore body = %#v", body)
 			}
 			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(`{"restore_id":"rs_1","backup_id":"bk_2","source_tenant_id":"tenant-1","target_tenant_id":"tenant-2","target_display_name":"restored-workspace","target_api_key":"target-owner-token","status":"pending","created_at":"2026-12-02T00:00:00Z","updated_at":"2026-12-02T00:00:00Z"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_2/restores":
-			_, _ = w.Write([]byte(`{"items":[{"restore_id":"rs_1","backup_id":"bk_2","source_tenant_id":"tenant-1","target_tenant_id":"tenant-2","status":"ready","created_at":"2026-12-02T00:00:00Z","updated_at":"2026-12-02T00:10:00Z","completed_at":"2026-12-02T00:10:00Z"}]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_2/restores/rs_1":
-			_, _ = w.Write([]byte(`{"restore_id":"rs_1","backup_id":"bk_2","source_tenant_id":"tenant-1","target_tenant_id":"tenant-2","status":"failed","last_error":"restore target is not empty","created_at":"2026-12-02T00:00:00Z","updated_at":"2026-12-02T00:10:00Z"}`))
+			_, _ = w.Write([]byte(`{"restore_id":"rs_1","backup_id":"bk_2","source":{"tenant_id":"tenant-1","display_name":"source-workspace"},"target":{"tenant_id":"tenant-2","display_name":"restored-workspace","api_key":"target-owner-token"},"status":"pending","created_at":"2026-12-02T00:00:00Z","updated_at":"2026-12-02T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_2/restore-jobs":
+			_, _ = w.Write([]byte(`{"items":[{"restore_id":"rs_1","backup_id":"bk_2","source":{"tenant_id":"tenant-1"},"target":{"tenant_id":"tenant-2"},"status":"ready","created_at":"2026-12-02T00:00:00Z","updated_at":"2026-12-02T00:10:00Z","completed_at":"2026-12-02T00:10:00Z"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_2/restore-jobs/rs_1":
+			_, _ = w.Write([]byte(`{"restore_id":"rs_1","backup_id":"bk_2","source":{"tenant_id":"tenant-1"},"target":{"tenant_id":"tenant-2"},"status":"failed","last_error":"restore target is not empty","created_at":"2026-12-02T00:00:00Z","updated_at":"2026-12-02T00:10:00Z"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backup-setting":
-			_, _ = w.Write([]byte(`{"tenant_id":"tenant-1","retention":{"days":30,"source":"tenant","tenant_days":30,"default_days":7}}`))
+			_, _ = w.Write([]byte(`{"tenant_id":"tenant-1","retention":{"days":30}}`))
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/admin/tenants/tenant-1/backup-setting":
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -76,8 +76,7 @@ func TestAdminBackupClientContracts(t *testing.T) {
 			if len(body) != 1 || !ok || len(retention) != 1 || retention["days"] != float64(14) {
 				t.Errorf("setting body = %#v", body)
 			}
-			_, _ = w.Write([]byte(`{"tenant_id":"tenant-1","retention":{"days":14,"source":"tenant","tenant_days":14,"default_days":7}}`))
-		case r.Method == http.MethodDelete && r.URL.Path == "/v1/admin/tenants/tenant-1/backup-setting":
+			_, _ = w.Write([]byte(`{"tenant_id":"tenant-1","retention":{"days":14}}`))
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
@@ -124,11 +123,11 @@ func TestAdminBackupClientContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored.RestoreID != "rs_1" || restored.TargetTenantID != "tenant-2" {
+	if restored.RestoreID != "rs_1" || restored.Target.TenantID != "tenant-2" {
 		t.Fatalf("create restore response = %#v", restored)
 	}
-	if restored.TargetDisplayName != "restored-workspace" || restored.TargetAPIKey != "target-owner-token" {
-		t.Fatalf("create restore target fields = %#v", restored)
+	if restored.Source.DisplayName != "source-workspace" || restored.Target.DisplayName != "restored-workspace" || restored.Target.APIKey != "target-owner-token" {
+		t.Fatalf("create restore source/target fields = %#v", restored)
 	}
 	restores, err := client.ListAdminRestores(ctx, creds, "tenant-1", "bk_2")
 	if err != nil {
@@ -148,7 +147,7 @@ func TestAdminBackupClientContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if setting.Retention.Days != 30 || setting.Retention.Source != "tenant" || setting.Retention.TenantDays == nil || *setting.Retention.TenantDays != 30 || setting.Retention.DefaultDays != 7 {
+	if setting.Retention.Days != 30 {
 		t.Fatalf("setting response = %#v", setting)
 	}
 	updated, err := client.UpdateAdminBackupSetting(ctx, creds, "tenant-1", 14)
@@ -158,20 +157,16 @@ func TestAdminBackupClientContracts(t *testing.T) {
 	if updated.Retention.Days != 14 {
 		t.Fatalf("updated setting = %#v", updated)
 	}
-	if err := client.ClearAdminBackupSetting(ctx, creds, "tenant-1"); err != nil {
-		t.Fatalf("clear setting: %v", err)
-	}
 	wantPaths := []string{
 		"POST /v1/admin/tenants/tenant-1/backups",
 		"GET /v1/admin/tenants/tenant-1/backups?before=2026-12-01T00%3A00%3A00.123456789Z&limit=2",
 		"GET /v1/admin/tenants/tenant-1/backups/bk_2",
 		"DELETE /v1/admin/tenants/tenant-1/backups/bk_2",
-		"POST /v1/admin/tenants/tenant-1/backups/bk_2/restores",
-		"GET /v1/admin/tenants/tenant-1/backups/bk_2/restores",
-		"GET /v1/admin/tenants/tenant-1/backups/bk_2/restores/rs_1",
+		"POST /v1/admin/tenants/tenant-1/backups/bk_2/restore-jobs",
+		"GET /v1/admin/tenants/tenant-1/backups/bk_2/restore-jobs",
+		"GET /v1/admin/tenants/tenant-1/backups/bk_2/restore-jobs/rs_1",
 		"GET /v1/admin/tenants/tenant-1/backup-setting",
 		"PUT /v1/admin/tenants/tenant-1/backup-setting",
-		"DELETE /v1/admin/tenants/tenant-1/backup-setting",
 	}
 	if len(paths) != len(wantPaths) {
 		t.Fatalf("requests = %#v", paths)

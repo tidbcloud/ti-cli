@@ -115,11 +115,10 @@ Implemented:
 - `ti fs describe-file-system-backup`
 - `ti fs delete-file-system-backup`
 - `ti fs restore-file-system-backup`
-- `ti fs list-file-system-restores`
-- `ti fs describe-file-system-restore`
+- `ti fs list-file-system-restore-jobs`
+- `ti fs describe-file-system-restore-job`
 - `ti fs describe-file-system-backup-setting`
 - `ti fs update-file-system-backup-setting`
-- `ti fs clear-file-system-backup-setting`
 - `ti fs enable-file-system-token`
 - `ti fs disable-file-system-token`
 - `ti fs delete-file-system-token`
@@ -465,9 +464,7 @@ Follow these rules unless `docs/priciples.md` is updated:
   minutes). A failed restore keeps the created file system; the error names it.
 - Backup retention belongs to the file system, never to an organization:
   `update-file-system-backup-setting --retention-days` accepts 1-180 and applies
-  only to backups created afterwards, and `clear-file-system-backup-setting`
-  removes the stored value so the built-in default applies again. Clearing is
-  not the same as storing the current default.
+  only to backups created afterwards.
 - `ti fs delete-file-system-backup` requires `--confirm-backup-id` to repeat the
   backup ID exactly, checked before profile and credential loading. The server
   refuses to delete a running archive or one with an active restore, and a
@@ -744,11 +741,10 @@ Registered command surface:
 - `ti fs describe-file-system-backup`
 - `ti fs delete-file-system-backup`
 - `ti fs restore-file-system-backup`
-- `ti fs list-file-system-restores`
-- `ti fs describe-file-system-restore`
+- `ti fs list-file-system-restore-jobs`
+- `ti fs describe-file-system-restore-job`
 - `ti fs describe-file-system-backup-setting`
 - `ti fs update-file-system-backup-setting`
-- `ti fs clear-file-system-backup-setting`
 - `ti fs enable-file-system-token`
 - `ti fs disable-file-system-token`
 - `ti fs delete-file-system-token`

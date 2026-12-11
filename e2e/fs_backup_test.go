@@ -196,7 +196,7 @@ func (a *fakeBackupAdmin) serveBackupItem(w http.ResponseWriter, r *http.Request
 		delete(a.backups, id)
 		a.order = removeID(a.order, id)
 		w.WriteHeader(http.StatusNoContent)
-	case len(parts) == 2 && parts[1] == "restores":
+	case len(parts) == 2 && parts[1] == "restore-jobs":
 		switch r.Method {
 		case http.MethodPost:
 			data, _ := io.ReadAll(r.Body)
@@ -215,8 +215,7 @@ func (a *fakeBackupAdmin) serveBackupItem(w http.ResponseWriter, r *http.Request
 			}
 			a.restores[restore.ID] = restore
 			response := a.restoreResponse(restore)
-			response["target_display_name"] = restore.DisplayName
-			response["target_api_key"] = restore.APIKey
+			response["target"].(map[string]any)["api_key"] = restore.APIKey
 			writeJSON(http.StatusAccepted, response)
 		case http.MethodGet:
 			items := []map[string]any{}
@@ -230,7 +229,7 @@ func (a *fakeBackupAdmin) serveBackupItem(w http.ResponseWriter, r *http.Request
 		default:
 			http.NotFound(w, r)
 		}
-	case len(parts) == 3 && parts[1] == "restores":
+	case len(parts) == 3 && parts[1] == "restore-jobs":
 		restore, ok := a.restores[parts[2]]
 		if !ok || restore.Backup != id {
 			http.Error(w, `{"error":"restore not found","code":"not_found"}`, http.StatusNotFound)
@@ -268,8 +267,9 @@ func (a *fakeBackupAdmin) backupResponse(row *fakeBackupRow) map[string]any {
 
 func (a *fakeBackupAdmin) restoreResponse(restore *fakeRestoreRow) map[string]any {
 	response := map[string]any{
-		"restore_id": restore.ID, "backup_id": restore.Backup, "source_tenant_id": "tenant-src",
-		"target_tenant_id": restore.Target, "status": restore.Status,
+		"restore_id": restore.ID, "backup_id": restore.Backup, "status": restore.Status,
+		"source":     map[string]any{"tenant_id": "tenant-src", "display_name": "source-workspace"},
+		"target":     map[string]any{"tenant_id": restore.Target, "display_name": restore.DisplayName},
 		"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:10:00Z",
 	}
 	if restore.Phase != "" {
@@ -285,17 +285,11 @@ func (a *fakeBackupAdmin) restoreResponse(restore *fakeRestoreRow) map[string]an
 }
 
 func (a *fakeBackupAdmin) settingResponse() map[string]any {
-	days, source := 7, "default"
-	var tenantDays any
+	days := 7
 	if a.settingDays > 0 {
-		days, source = a.settingDays, "tenant"
-		tenantDays = a.settingDays
+		days = a.settingDays
 	}
-	retention := map[string]any{"days": days, "source": source, "default_days": 7}
-	if tenantDays != nil {
-		retention["tenant_days"] = tenantDays
-	}
-	return map[string]any{"tenant_id": "tenant-src", "retention": retention}
+	return map[string]any{"tenant_id": "tenant-src", "retention": map[string]any{"days": days}}
 }
 
 func removeID(ids []string, id string) []string {
@@ -419,16 +413,16 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	targetDescribe.wantExitCode(0)
 	targetDescribe.wantStdoutContains(`"has_local_token": true`)
 
-	restores := run("fs", "list-file-system-restores", "--file-system-id", "tenant-src", "--backup-id", "bk_2")
+	restores := run("fs", "list-file-system-restore-jobs", "--file-system-id", "tenant-src", "--backup-id", "bk_2")
 	restores.wantExitCode(0)
 	restores.wantStdoutContains(`"restore_id": "rs_1"`)
 	restores.wantStdoutContains(`"target_file_system_id": "tenant-new"`)
-	restoresText := run("fs", "list-file-system-restores", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--output", "text")
+	restoresText := run("fs", "list-file-system-restore-jobs", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--output", "text")
 	restoresText.wantExitCode(0)
 	restoresText.wantStdoutContains("RESTORE_ID")
 	restoresText.wantStdoutContains("Shown 1 restore(s) of backup bk_2.")
 
-	restoreDescribe := run("fs", "describe-file-system-restore", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--restore-id", "rs_1", "--output", "text")
+	restoreDescribe := run("fs", "describe-file-system-restore-job", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--restore-id", "rs_1", "--output", "text")
 	restoreDescribe.wantExitCode(0)
 	restoreDescribe.wantStdoutContains("Restore ID: rs_1")
 	restoreDescribe.wantStdoutContains("Target file system ID: tenant-new")
@@ -440,30 +434,23 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	notReady.wantExitCode(1)
 	notReady.wantStderrContains("cannot be restored")
 
-	// Backup setting: default, set, clear.
+	// Backup setting: default, set. The effective days are the whole document.
 	setting := run("fs", "describe-file-system-backup-setting", "--file-system-id", "tenant-src")
 	setting.wantExitCode(0)
-	setting.wantStdoutContains(`"source": "default"`)
-	setting.wantStdoutContains(`"default_days": 7`)
+	setting.wantStdoutContains(`"retention":`)
+	setting.wantStdoutContains(`"days": 7`)
 
 	updated := run("fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src", "--retention-days", "21")
 	updated.wantExitCode(0)
 	updated.wantStdoutContains(`"days": 21`)
-	updated.wantStdoutContains(`"tenant_days": 21`)
 	updatedText := run("fs", "describe-file-system-backup-setting", "--file-system-id", "tenant-src", "--output", "text")
 	updatedText.wantExitCode(0)
-	updatedText.wantStdoutContains("Retention source: set on this file system")
+	updatedText.wantStdoutContains("Retention days: 21")
 	for _, invalid := range []string{"0", "181"} {
 		bad := run("fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src", "--retention-days", invalid)
 		bad.wantExitCode(2)
 		bad.wantStderrContains("--retention-days must be between 1 and 180")
 	}
-	cleared := run("fs", "clear-file-system-backup-setting", "--file-system-id", "tenant-src")
-	cleared.wantExitCode(0)
-	cleared.wantStdoutContains(`"source": "default"`)
-	clearedText := run("fs", "describe-file-system-backup-setting", "--file-system-id", "tenant-src", "--output", "text")
-	clearedText.wantExitCode(0)
-	clearedText.wantStdoutContains("Retention source: built-in default")
 
 	// Usage errors never reach the backend.
 	for _, tc := range []struct {
@@ -497,7 +484,6 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 		{[]string{"fs", "delete-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--confirm-backup-id", "bk_2"}, "delete_confirmation"},
 		{[]string{"fs", "restore-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--display-name", "ti-e2e-restored", "--wait"}, "target_file_system"},
 		{[]string{"fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src", "--retention-days", "30"}, "retention_window"},
-		{[]string{"fs", "clear-file-system-backup-setting", "--file-system-id", "tenant-src"}, "permission_requirement"},
 	} {
 		full := append(append([]string{}, tc.args...), "--dry-run", "--query", "checks[].name")
 		plan := run(full...)
