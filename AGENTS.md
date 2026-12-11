@@ -457,7 +457,9 @@ Follow these rules unless `docs/priciples.md` is updated:
   command stores in the selected profile (and returns as `target_fs_token` only
   when that local write fails). `--display-name` and `--label` are optional.
   The source file system may already be deleted: its archive stays listable and
-  restorable. The command refuses to queue a restore while the archive is not
+  restorable. The target is active before the worker fences it, so the command
+  must say that the restored file system is not to be written to until the
+  restore is `ready`. The command refuses to queue a restore while the archive is not
   `ready` or `materialized` (with `--wait` it awaits the archive first), and
   `--wait` follows the job to `ready`, `failed` or `rolled_back` (up to 30
   minutes). A failed restore keeps the created file system; the error names it.

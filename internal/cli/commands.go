@@ -1437,7 +1437,7 @@ func newFSRestoreFileSystemBackupCommand(info version.Info) *cobra.Command {
 		Use:   "restore-file-system-backup",
 		Short: "Create a file system from a backup.",
 		Long: "Create a file system from one backup. The backend provisions the new file system in the same organization, restores the archive into it, and returns the created file system with its one-time owner token, which ti stores in the selected profile. " +
-			"Use --display-name and --label to name it; without them the backend assigns a display name. A restore never merges an archive into live data, and a deleted source file system's backup stays restorable. " +
+			"Use --display-name and --label to name it; without them the backend assigns a display name. Do not write to the restored file system until the restore reports ready: the target is active before the worker fences it, and an early write can fail the job. A restore never merges an archive into live data, and a deleted source file system's backup stays restorable. " +
 			"Without --wait the command returns as soon as the restore is queued.",
 		Mutation:   mutatingCommand,
 		Permission: authz.FSRestoreCreate,

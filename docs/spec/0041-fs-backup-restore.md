@@ -153,10 +153,13 @@ implicit-resource-selection flag families.
   display name and labels are optional; without a name the backend assigns one.
   Names and labels are validated locally with the same rules as
   `create-file-system`, so a malformed metadata value is a usage error.
-- The command stores the returned owner token in the selected profile, so the
-  restored file system is usable from this machine immediately. If that local
-  write fails, it warns, reports `target_credentials_stored: false`, and returns
-  the token as `target_fs_token` - it is the only copy and cannot be read again.
+- The command stores the returned owner token in the selected profile. The
+  created file system stays `active` until a worker fences it for the restore,
+  so the restored file system must not be used until the restore reports
+  `ready`; a write before or during the restore can fail the job. If the local
+  token write fails, the command warns, reports
+  `target_credentials_stored: false`, and returns the token as
+  `target_fs_token` - it is the only copy and cannot be read again.
 - The source file system may be `active`, `read_only` or `deleted`. A deleted
   source keeps its archive and storage namespace, so "restore the backup of the
   file system I deleted" works; its backup-setting endpoints are not served.
