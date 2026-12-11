@@ -1648,7 +1648,7 @@ func fsListFileSystemBackupsOptions(ctx commandContext) (tifs.ListFileSystemBack
 	if err != nil {
 		return tifs.ListFileSystemBackupsOptions{}, err
 	}
-	if limit < 0 || limit > 100 {
+	if limit < 0 || limit > 100 || (limit == 0 && ctx.FlagChanged("limit")) {
 		return tifs.ListFileSystemBackupsOptions{}, apperr.New("fs.backup_limit_invalid", "usage", 2, "--limit must be between 1 and 100; omit it for the server default of 20")
 	}
 	beforeRaw, err := ctx.StringFlag("before")
@@ -1657,7 +1657,7 @@ func fsListFileSystemBackupsOptions(ctx commandContext) (tifs.ListFileSystemBack
 	}
 	var before time.Time
 	if trimmed := strings.TrimSpace(beforeRaw); trimmed != "" {
-		parsed, parseErr := time.Parse(time.RFC3339, trimmed)
+		parsed, parseErr := time.Parse(time.RFC3339Nano, trimmed)
 		if parseErr != nil {
 			return tifs.ListFileSystemBackupsOptions{}, apperr.New("fs.backup_cursor_invalid", "usage", 2, "--before must be an RFC3339 timestamp, such as the next_before value reported by a previous page")
 		}

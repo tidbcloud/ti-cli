@@ -136,8 +136,11 @@ implicit-resource-selection flag families.
 - `--all` follows `next_before` until the last page and refuses a cursor that
   does not move strictly backwards, instead of reporting a partial list as
   complete. With `--all`, `next_before` is absent from the result.
-- `--limit` is validated locally as 0-100 (0 keeps the default); `--before` is
-  parsed locally as RFC3339 and a malformed value is a usage error.
+- `--limit` is validated locally: an explicit value must be 1-100 (an omitted
+  flag keeps the server default of 20, and an explicit `0` is refused rather
+  than silently meaning "default"); `--before` is parsed locally as RFC3339
+  with optional fractional seconds, so the exact `next_before` the text output
+  prints can be passed back, and a malformed value is a usage error.
 
 ### Restore target
 

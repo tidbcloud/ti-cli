@@ -275,8 +275,9 @@ func (c *Client) ListAdminRestores(ctx context.Context, creds TiDBCloudCredentia
 	return response, nil
 }
 
-// CreateAdminRestore rebuilds the target tenant from the archive. The target must
-// already exist in the same organization and own no files.
+// CreateAdminRestore creates a file system from the archive. The server provisions
+// the target in the caller's organization and returns it with its one-time owner
+// token; a restore never merges an archive into an existing tenant.
 func (c *Client) CreateAdminRestore(ctx context.Context, creds TiDBCloudCredentials, tenantID, backupID string, input AdminRestoreCreateRequest) (AdminRestore, error) {
 	target, err := adminBackupRestoresPath(tenantID, backupID)
 	if err != nil {

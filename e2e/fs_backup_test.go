@@ -157,7 +157,8 @@ func (a *fakeBackupAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// next_before is the last returned row's created_at and is present only
 			// when another eligible row remains.
 			if len(eligible) > limit {
-				response["next_before"] = eligible[limit-1].Created.UTC().Format(time.RFC3339)
+				// Nano precision: the CLI prints and accepts exactly this value.
+				response["next_before"] = eligible[limit-1].Created.UTC().Format(time.RFC3339Nano)
 			}
 			writeJSON(http.StatusOK, response)
 		default:
@@ -360,6 +361,16 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	firstPageText.wantExitCode(0)
 	firstPageText.wantStdoutContains("BACKUP_ID")
 	firstPageText.wantStdoutContains("Next page: --before")
+	// The printed cursor must be accepted back, including its fractional seconds.
+	var firstPageResult struct {
+		NextBefore string `json:"next_before"`
+	}
+	if err := json.Unmarshal([]byte(firstPage.stdout), &firstPageResult); err != nil || firstPageResult.NextBefore == "" {
+		t.Fatalf("decode next_before: %v\n%s", err, firstPage.stdout)
+	}
+	secondPage := run("fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--limit", "1", "--before", firstPageResult.NextBefore)
+	secondPage.wantExitCode(0)
+	secondPage.wantStdoutContains(`"backup_id": "bk_1"`)
 
 	all := run("fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--limit", "1", "--all")
 	all.wantExitCode(0)
@@ -466,6 +477,7 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 		{[]string{"fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src"}, "--retention-days must be between 1 and 180"},
 		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--before", "yesterday"}, "--before must be an RFC3339 timestamp"},
 		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--limit", "101"}, "--limit must be between 1 and 100"},
+		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--limit", "0"}, "--limit must be between 1 and 100"},
 	} {
 		result := run(tc.args...)
 		result.wantExitCode(2)
