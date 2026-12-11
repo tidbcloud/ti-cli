@@ -29,10 +29,14 @@ type Service struct {
 	Timeout                 time.Duration
 	FSReadyWaitTimeout      time.Duration
 	FSReadyWaitPollInterval time.Duration
-	MountReadyPollInterval  time.Duration
-	Debug                   bool
-	DebugWriter             io.Writer
-	HomeDir                 string
+	// BackupWaitTimeout and BackupWaitPollInterval bound --wait on backup and
+	// restore jobs. Tests shrink them; production uses the defaults.
+	BackupWaitTimeout      time.Duration
+	BackupWaitPollInterval time.Duration
+	MountReadyPollInterval time.Duration
+	Debug                  bool
+	DebugWriter            io.Writer
+	HomeDir                string
 
 	CompanionPath string
 	Stdin         io.Reader
