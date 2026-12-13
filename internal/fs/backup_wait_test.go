@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/tidbcloud/ti-cli/internal/api/endpoints"
 	"github.com/tidbcloud/ti-cli/internal/apperr"
 )
 
@@ -537,5 +540,98 @@ func TestCreateFileSystemBackupPollDecodeFailureKeepsWaitFailed(t *testing.T) {
 	})
 	if got := apperr.CodeFor(err); got != "fs.backup_wait_failed" {
 		t.Fatalf("code = %q, want fs.backup_wait_failed: %q", got, apperr.MessageFor(err))
+	}
+}
+
+// TestWaitResolvesTheCatalogOnce pins the endpoint lifecycle: every client the
+// command needs is built from the create's endpoint before the job is accepted,
+// so a catalog failure cannot sit between acceptance and the first poll.
+func TestWaitResolvesTheCatalogOnce(t *testing.T) {
+	var catalogRequests atomic.Int32
+	var adminURL string
+	admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/backups"):
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "pending", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"})
+		case r.Method == http.MethodGet:
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "snapshotting", "phase": "snapshot", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+		}
+	}))
+	defer admin.Close()
+	adminURL = admin.URL
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		catalogRequests.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"regions": []map[string]string{{
+			"regionId": "aws-us-east-1", "cloudProvider": "aws", "serviceAddress": adminURL, "state": "ACTIVE",
+		}}})
+	}))
+	defer catalog.Close()
+	service := Service{
+		HomeDir:                t.TempDir(),
+		Resolver:               endpoints.Resolver{FSRegionsBaseURL: catalog.URL},
+		BackupWaitTimeout:      100 * time.Millisecond,
+		BackupWaitPollInterval: time.Millisecond,
+	}
+	if _, err := service.CreateFileSystemBackup(context.Background(), CreateFileSystemBackupOptions{
+		Profile: testProfile(), FileSystemID: "tenant-1", Wait: true,
+	}); err == nil {
+		t.Fatal("a stuck backup reported success")
+	}
+	if got := catalogRequests.Load(); got != 1 {
+		t.Fatalf("catalog requests = %d, want 1 for create + wait", got)
+	}
+}
+
+// TestRestoreWaitResolvesTheCatalogOnce is the restore sibling: archive read,
+// create and poll all use the one endpoint resolved at command start.
+func TestRestoreWaitResolvesTheCatalogOnce(t *testing.T) {
+	var catalogRequests atomic.Int32
+	var adminURL string
+	admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
+			writeAdminJSON(t, w, http.StatusOK, readyBackup())
+		case r.Method == http.MethodPost:
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+				"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending",
+				"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+				"source": map[string]any{"tenant_id": "tenant-1"},
+				"target": map[string]any{"tenant_id": "tenant-2", "api_key": "owner-token"},
+			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restore-jobs/rs_1"):
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{
+				"restore_id": "rs_1", "backup_id": "bk_1", "status": "copying_objects",
+				"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+				"source": map[string]any{"tenant_id": "tenant-1"},
+				"target": map[string]any{"tenant_id": "tenant-2"},
+			})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+		}
+	}))
+	defer admin.Close()
+	adminURL = admin.URL
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		catalogRequests.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"regions": []map[string]string{{
+			"regionId": "aws-us-east-1", "cloudProvider": "aws", "serviceAddress": adminURL, "state": "ACTIVE",
+		}}})
+	}))
+	defer catalog.Close()
+	service := Service{
+		HomeDir:                t.TempDir(),
+		Resolver:               endpoints.Resolver{FSRegionsBaseURL: catalog.URL},
+		BackupWaitTimeout:      100 * time.Millisecond,
+		BackupWaitPollInterval: time.Millisecond,
+	}
+	if _, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+		Profile: testProfile(), FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true,
+	}); err == nil {
+		t.Fatal("a stuck restore reported success")
+	}
+	if got := catalogRequests.Load(); got != 1 {
+		t.Fatalf("catalog requests = %d, want 1 for archive read + create + wait", got)
 	}
 }

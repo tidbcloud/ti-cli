@@ -207,13 +207,19 @@ func (s Service) CreateFileSystemBackup(ctx context.Context, opts CreateFileSyst
 	if err != nil {
 		return FileSystemBackup{}, err
 	}
-	client, creds, _, err := s.backupClient(ctx, opts.Profile, authz.FSBackupCreate, "create a file system backup")
+	client, creds, endpoint, err := s.backupClient(ctx, opts.Profile, authz.FSBackupCreate, "create a file system backup")
+	if err != nil {
+		return FileSystemBackup{}, err
+	}
+	// Build the poll client before the create: after the job is accepted there is
+	// no safe failure path that re-resolves the endpoint.
+	readClient, readCreds, err := s.adminClientAtEndpoint(opts.Profile, endpoint, authz.FSBackupRead, "read backup status")
 	if err != nil {
 		return FileSystemBackup{}, err
 	}
 	created, err := client.CreateAdminBackup(ctx, creds, fileSystemID)
 	if err != nil {
-		return FileSystemBackup{}, withCreateRetryAdvice(mapBackupError(err, fileSystemID, "", ""),
+		return FileSystemBackup{}, withCreateRetryAdvice(err, mapBackupError(err, fileSystemID, "", ""),
 			fmt.Sprintf("ti fs list-file-system-backups --file-system-id %s", fileSystemID))
 	}
 	backup := mapAdminBackup(fileSystemID, created)
@@ -226,12 +232,8 @@ func (s Service) CreateFileSystemBackup(ctx context.Context, opts CreateFileSyst
 	case backupStatusFailed:
 		return backup, backupFailedError(backup)
 	default:
-		// Poll with the read permission: a key that may create but not read must
-		// hear about the missing read action, not the create one.
-		readClient, readCreds, _, readErr := s.backupClient(ctx, opts.Profile, authz.FSBackupRead, "read backup status")
-		if readErr != nil {
-			return backup, withPartialResult(readErr, backup)
-		}
+		// Poll with the read permission built from the create's endpoint: a key
+		// that may create but not read must hear about the missing read action.
 		waited, waitErr := s.waitForBackupReady(ctx, readClient, readCreds, fileSystemID, backup.BackupID, backup)
 		if waitErr != nil {
 			return waited, withPartialResult(waitErr, waited)
@@ -328,16 +330,23 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if err != nil {
 		return result, err
 	}
+	// Both read clients come from the endpoint the create already resolved, and
+	// are built before the create: a catalog failure after acceptance would leave
+	// a created file system without a poll or a record.
+	readClient, readCreds, err := s.adminClientAtEndpoint(opts.Profile, endpoint, authz.FSBackupRead, "read backup status")
+	if err != nil {
+		return result, err
+	}
+	restoreClient, restoreCreds, err := s.adminClientAtEndpoint(opts.Profile, endpoint, authz.FSRestoreRead, "read restore status")
+	if err != nil {
+		return result, err
+	}
 	// A restore creates the target server-side, so the credential store must be
 	// ready before the call: a store failure afterwards would lose the only copy
 	// of the created file system's token.
 	homeDir, err := s.prepareCreatedFileSystemStore(opts.Profile)
 	if err != nil {
 		return result, err
-	}
-	readClient, readCreds, _, readErr := s.backupClient(ctx, opts.Profile, authz.FSBackupRead, "read backup status")
-	if readErr != nil {
-		return result, readErr
 	}
 	backup, err := readClient.GetAdminBackup(ctx, readCreds, fileSystemID, backupID)
 	if err != nil {
@@ -357,7 +366,7 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	}
 	created, err := client.CreateAdminRestore(ctx, creds, fileSystemID, backupID, request)
 	if err != nil {
-		return result, withCreateRetryAdvice(mapBackupError(err, fileSystemID, backupID, ""),
+		return result, withCreateRetryAdvice(err, mapBackupError(err, fileSystemID, backupID, ""),
 			fmt.Sprintf("ti fs list-file-system-restore-jobs --file-system-id %s --backup-id %s", fileSystemID, backupID))
 	}
 	if created.Target.TenantID == "" {
@@ -389,10 +398,6 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	case restoreStatusFailed, restoreStatusRolledBack:
 		return result, restoreFailedError(result)
 	default:
-		restoreClient, restoreCreds, _, readErr := s.backupClient(ctx, opts.Profile, authz.FSRestoreRead, "read restore status")
-		if readErr != nil {
-			return result, withPartialResult(readErr, result)
-		}
 		waited, waitErr := s.waitForRestoreReady(ctx, restoreClient, restoreCreds, fileSystemID, backupID, result.RestoreID, result)
 		if waitErr != nil {
 			return waited, withPartialResult(waitErr, waited)
@@ -503,7 +508,7 @@ func (s Service) waitForBackupReady(ctx context.Context, client *apifs.Client, c
 	for {
 		current, err := client.GetAdminBackup(waitCtx, creds, fileSystemID, backupID)
 		if err != nil {
-			if waitErr := backupWaitContextError(ctx, waitCtx, backupID, fileSystemID, s.backupWaitTimeout()); waitErr != nil {
+			if waitErr := backupWaitContextError(waitCtx, backupID, fileSystemID, s.backupWaitTimeout()); waitErr != nil {
 				return last, waitErr
 			}
 			// Classify before wrapping: a gone archive, a rejected key and a missing
@@ -523,7 +528,7 @@ func (s Service) waitForBackupReady(ctx context.Context, client *apifs.Client, c
 		}
 		select {
 		case <-waitCtx.Done():
-			return last, backupWaitContextError(ctx, waitCtx, backupID, fileSystemID, s.backupWaitTimeout())
+			return last, backupWaitContextError(waitCtx, backupID, fileSystemID, s.backupWaitTimeout())
 		case <-ticker.C:
 		}
 	}
@@ -538,7 +543,7 @@ func (s Service) waitForRestoreReady(ctx context.Context, client *apifs.Client, 
 	for {
 		current, err := client.GetAdminRestore(waitCtx, creds, fileSystemID, backupID, restoreID)
 		if err != nil {
-			if waitErr := restoreWaitContextError(ctx, waitCtx, fileSystemID, backupID, restoreID, s.backupWaitTimeout()); waitErr != nil {
+			if waitErr := restoreWaitContextError(waitCtx, fileSystemID, backupID, restoreID, s.backupWaitTimeout()); waitErr != nil {
 				return last, waitErr
 			}
 			mapped := mapBackupError(err, fileSystemID, backupID, restoreID)
@@ -568,7 +573,7 @@ func (s Service) waitForRestoreReady(ctx context.Context, client *apifs.Client, 
 		}
 		select {
 		case <-waitCtx.Done():
-			return last, restoreWaitContextError(ctx, waitCtx, fileSystemID, backupID, restoreID, s.backupWaitTimeout())
+			return last, restoreWaitContextError(waitCtx, fileSystemID, backupID, restoreID, s.backupWaitTimeout())
 		case <-ticker.C:
 		}
 	}
@@ -728,15 +733,12 @@ func errorOrDefault(message string) string {
 // waitContextError renders the one wait failure shape shared by every backup
 // path: cancellation keeps the caller's error, a spent budget is a timeout, and
 // both state that the job keeps running.
-func waitContextError(parent, waitCtx context.Context, message string) error {
-	if parent.Err() != nil {
-		return apperr.Wrap("fs.operation_wait_canceled", "runtime", 1, message+"; waiting was canceled and the job keeps running", parent.Err())
-	}
+func waitContextError(waitCtx context.Context, timeoutMessage, cancelMessage string) error {
 	if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
-		return apperr.New("fs.operation_wait_timeout", "runtime", 1, message)
+		return apperr.New("fs.operation_wait_timeout", "runtime", 1, timeoutMessage)
 	}
 	if err := waitCtx.Err(); err != nil {
-		return apperr.Wrap("fs.operation_wait_canceled", "runtime", 1, message+"; waiting stopped and the job keeps running", err)
+		return apperr.Wrap("fs.operation_wait_canceled", "runtime", 1, cancelMessage, err)
 	}
 	return nil
 }
@@ -768,31 +770,33 @@ func withoutStructuredResult(err error) error {
 	return apperr.New(apperr.CodeFor(err), "runtime", 1, apperr.MessageFor(err))
 }
 
-// classifyPollFailure keeps the server's own classification where it is useful:
-// a gone job, a rejected key, a missing permission or another client error is
-// returned as mapped. Transport failures and 5xx responses are the ones where
-// the job may still be running, so those become fs.*_wait_failed with the cause
-// sentence and the inspection command.
+// classifyPollFailure keeps a definitive 4xx answer (except 429 pacing) as the
+// server's own verdict. Every other poll failure leaves the job's state unknown,
+// so it becomes fs.*_wait_failed with the cause sentence and the inspection
+// command instead of a bare API error that invites a second create.
 func classifyPollFailure(err, mapped error, waitFailed func(detail string) error) error {
 	var apiErr *api.Error
 	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
 		apiErr.StatusCode != http.StatusTooManyRequests {
-		// A definitive 4xx answer is the server's own verdict; 429 is pacing, and
-		// everything else (transport, 5xx, an undecodable 2xx) means the job state
-		// is unknown and the job keeps running.
+		// A definitive 4xx is the server's own verdict. Everything else — no HTTP
+		// answer, 429 pacing, 5xx, an undecodable 2xx, a refused redirect — leaves
+		// the job's state unknown, so the record and "keeps running" advice stay.
 		return mapped
 	}
 	detail := apperr.MessageFor(mapped)
-	if apiErr != nil && apiErr.StatusCode == 0 {
+	switch {
+	case apiErr != nil && apiErr.StatusCode == 0:
 		// "check network connectivity and try again" is wrong in the middle of
 		// "the job keeps running": the command must not invite a second create.
 		detail = "the connection failed before the server answered"
+	case apiErr != nil && apiErr.StatusCode == http.StatusTooManyRequests:
+		detail = "the service is rate limiting requests"
 	}
 	return waitFailed(detail)
 }
 
-// backupPollFailedError reports a transport/5xx poll failure while the job keeps
-// running. The created backup ID and the inspection command are in the message,
+// backupPollFailedError reports an unknown-state poll failure while the job
+// keeps running. The created backup ID and the inspection command are in the message,
 // so the caller never has to queue a second backup to find out what happened.
 func backupPollFailedError(err error, detail, fileSystemID, backupID string) error {
 	return apperr.Wrap("fs.backup_wait_failed", "runtime", 1,
@@ -806,22 +810,18 @@ func restorePollFailedError(err error, detail, fileSystemID, backupID, restoreID
 		fmt.Sprintf("restore %q of backup %q in file system %q could not be polled: %s; the job keeps running; inspect it with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s", restoreID, backupID, fileSystemID, detail, fileSystemID, backupID, restoreID), err)
 }
 
-func backupWaitContextError(parent, waitCtx context.Context, backupID, fileSystemID string, timeout time.Duration) error {
+func backupWaitContextError(waitCtx context.Context, backupID, fileSystemID string, timeout time.Duration) error {
 	inspect := fmt.Sprintf("inspect it with ti fs describe-file-system-backup --file-system-id %s --backup-id %s", fileSystemID, backupID)
-	if parent.Err() != nil {
-		return apperr.Wrap("fs.operation_wait_canceled", "runtime", 1,
-			fmt.Sprintf("backup %q of file system %q was still running; waiting was canceled and the job keeps running; %s", backupID, fileSystemID, inspect), parent.Err())
-	}
-	return waitContextError(parent, waitCtx, fmt.Sprintf("backup %q of file system %q did not finish within %s; it may still be running; %s", backupID, fileSystemID, timeout, inspect))
+	return waitContextError(waitCtx,
+		fmt.Sprintf("backup %q of file system %q did not finish within %s; it may still be running; %s", backupID, fileSystemID, timeout, inspect),
+		fmt.Sprintf("backup %q of file system %q was still running; waiting was canceled and the job keeps running; %s", backupID, fileSystemID, inspect))
 }
 
-func restoreWaitContextError(parent, waitCtx context.Context, fileSystemID, backupID, restoreID string, timeout time.Duration) error {
+func restoreWaitContextError(waitCtx context.Context, fileSystemID, backupID, restoreID string, timeout time.Duration) error {
 	inspect := fmt.Sprintf("inspect it with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s", fileSystemID, backupID, restoreID)
-	if parent.Err() != nil {
-		return apperr.Wrap("fs.operation_wait_canceled", "runtime", 1,
-			fmt.Sprintf("restore %q of backup %q in file system %q was still running; waiting was canceled and the job keeps running; %s", restoreID, backupID, fileSystemID, inspect), parent.Err())
-	}
-	return waitContextError(parent, waitCtx, fmt.Sprintf("restore %q of backup %q in file system %q did not finish within %s; it may still be running; %s", restoreID, backupID, fileSystemID, timeout, inspect))
+	return waitContextError(waitCtx,
+		fmt.Sprintf("restore %q of backup %q in file system %q did not finish within %s; it may still be running; %s", restoreID, backupID, fileSystemID, timeout, inspect),
+		fmt.Sprintf("restore %q of backup %q in file system %q was still running; waiting was canceled and the job keeps running; %s", restoreID, backupID, fileSystemID, inspect))
 }
 
 func (s Service) backupWaitTimeout() time.Duration {
@@ -871,13 +871,24 @@ func mapBackupError(err error, fileSystemID, backupID, restoreID string) error {
 // withCreateRetryAdvice appends the inspection command when a create request may
 // have reached the server even though the client saw a failure. Without it a
 // restore retry would create a second file system.
-func withCreateRetryAdvice(err error, listCommand string) error {
-	var apiErr *api.Error
-	if !errors.As(err, &apiErr) || (apiErr.StatusCode != 0 && apiErr.StatusCode < http.StatusInternalServerError) {
-		return err
+func withCreateRetryAdvice(raw, mapped error, listCommand string) error {
+	if !outcomeUnknown(raw) {
+		return mapped
 	}
-	return apperr.Wrap(apperr.CodeFor(err), apperr.CategoryFor(err), apperr.ExitCodeFor(err),
-		apperr.MessageFor(err)+"; the request may have been accepted, so run "+listCommand+" before retrying", err)
+	return apperr.Wrap(apperr.CodeFor(mapped), apperr.CategoryFor(mapped), apperr.ExitCodeFor(mapped),
+		apperr.MessageFor(mapped)+"; the request may have been accepted, so run "+listCommand+" before retrying", mapped)
+}
+
+// outcomeUnknown reports whether a failed request may still have reached the
+// server: no HTTP answer, a 2xx whose body was lost, or a 5xx. A definitive 4xx
+// (429 is pacing, not a verdict) means the server refused it.
+func outcomeUnknown(err error) bool {
+	var apiErr *api.Error
+	if !errors.As(err, &apiErr) {
+		return true
+	}
+	return apiErr.StatusCode == 0 || (apiErr.StatusCode >= 200 && apiErr.StatusCode < 300) ||
+		apiErr.StatusCode >= http.StatusInternalServerError
 }
 
 func messageOrDefault(message, fallback string) string {

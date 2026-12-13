@@ -377,13 +377,28 @@ func adminFileSystemID(fileSystemID string, permission authz.Permission) (string
 }
 
 func (s Service) adminTenantClient(ctx context.Context, profile *config.Profile, permission authz.Permission, action string) (*apifs.Client, apifs.TiDBCloudCredentials, endpoints.Endpoint, error) {
-	creds, err := auth.ValidateProfile(profile)
-	if err != nil {
+	if _, err := auth.ValidateProfile(profile); err != nil {
 		return nil, apifs.TiDBCloudCredentials{}, endpoints.Endpoint{}, err
 	}
 	endpoint, err := s.resolveAdminFS(ctx, profile)
 	if err != nil {
 		return nil, apifs.TiDBCloudCredentials{}, endpoints.Endpoint{}, err
+	}
+	client, creds, err := s.adminClientAtEndpoint(profile, endpoint, permission, action)
+	if err != nil {
+		return nil, apifs.TiDBCloudCredentials{}, endpoints.Endpoint{}, err
+	}
+	return client, creds, endpoint, nil
+}
+
+// adminClientAtEndpoint builds a client for an endpoint the caller already
+// resolved. It makes no network request, so a command can build every client it
+// needs before accepting a job without re-fetching the region catalog between
+// the create and the first poll.
+func (s Service) adminClientAtEndpoint(profile *config.Profile, endpoint endpoints.Endpoint, permission authz.Permission, action string) (*apifs.Client, apifs.TiDBCloudCredentials, error) {
+	creds, err := auth.ValidateProfile(profile)
+	if err != nil {
+		return nil, apifs.TiDBCloudCredentials{}, err
 	}
 	raw, err := api.New(api.Options{
 		Endpoint: endpoint, ProfileName: creds.ProfileName, Permission: permission, Action: action,
@@ -391,9 +406,9 @@ func (s Service) adminTenantClient(ctx context.Context, profile *config.Profile,
 		Redactor: apitransport.Redactor{Secrets: []string{creds.PublicKey, creds.PrivateKey}}, UserAgent: "ti fs control plane",
 	})
 	if err != nil {
-		return nil, apifs.TiDBCloudCredentials{}, endpoints.Endpoint{}, err
+		return nil, apifs.TiDBCloudCredentials{}, err
 	}
-	return apifs.New(raw), apifs.TiDBCloudCredentials{PublicKey: creds.PublicKey, PrivateKey: creds.PrivateKey}, endpoint, nil
+	return apifs.New(raw), apifs.TiDBCloudCredentials{PublicKey: creds.PublicKey, PrivateKey: creds.PrivateKey}, nil
 }
 
 func validateAdminTenantListOptions(opts ListFileSystemsOptions) error {
