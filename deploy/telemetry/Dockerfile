@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
     -o /out/ti-telemetry-migrate ./cmd/ti-telemetry-migrate
 
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates wget \
     && addgroup -S -g 10001 telemetry \
