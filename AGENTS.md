@@ -450,7 +450,10 @@ Follow these rules unless `docs/priciples.md` is updated:
 - `ti fs create-file-system-backup --wait` waits up to 30 minutes for the
   archive to be `ready`. A failed backup fails the command and keeps the
   archive record; a timeout reports the last observed state and the inspection
-  command. Waiting never deletes or recreates an archive.
+  command. A transport or 5xx poll failure keeps the created or last observed
+  record and reports `fs.backup_wait_failed` with the inspection command,
+  while 404/401/403 keep their own classification. Waiting never deletes or
+  recreates an archive.
 - `ti fs restore-file-system-backup` creates the file system from the archive:
   the backend provisions it and returns its one-time owner token, which the
   command stores in the selected profile (and returns as `target_fs_token` only

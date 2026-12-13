@@ -237,6 +237,8 @@ of the CLI.
   `fs.invalid_restore_id`, `fs.missing_backup_confirmation`,
   `fs.backup_confirmation_mismatch`, `fs.backup_limit_invalid`,
   `fs.backup_cursor_invalid`, `fs.backup_retention_invalid`.
+- A restore requested from an archive that is not `ready` or `materialized`
+  is `fs.backup_not_restorable` and names the archive state.
 - A missing nested resource keeps its own name: `fs.backup_not_found` for an
   archive, `fs.restore_not_found` for a restore, and `fs.backup_unavailable`
   when the collection itself is unreachable (the file system may not exist, or
@@ -256,6 +258,7 @@ of the CLI.
 - A create response without the created file system's one-time token is
   `fs.restore_token_missing`: the restore was accepted, so the message names the
   file system and the restore to inspect.
+
 ### Authentication and security
 
 - The commands use only the profile's TiDB Cloud public/private key pair sent as

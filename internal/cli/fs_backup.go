@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -71,7 +72,7 @@ func newFSListFileSystemBackupsCommand(info version.Info) *cobra.Command {
 		},
 	}, info)
 	cmd.Flags().String("file-system-id", "", "The file system whose backups are listed. Requires TiDB Cloud API credentials.")
-	cmd.Flags().Int32("limit", 0, "Page size (1-100). Default: the server's 20.")
+	cmd.Flags().Int32("limit", 0, fmt.Sprintf("Page size (1-%d). Default: the server's %d.", tifs.MaxBackupListLimit, tifs.DefaultBackupListLimit))
 	cmd.Flags().String("before", "", "Read the page older than this RFC3339 timestamp, as reported by a previous page's next_before.")
 	cmd.Flags().Bool("all", false, "Follow next_before and return every backup.")
 	markUsageRequired(cmd, "file-system-id")
@@ -295,7 +296,7 @@ func newFSUpdateFileSystemBackupSettingCommand(info version.Info) *cobra.Command
 		},
 	}, info)
 	cmd.Flags().String("file-system-id", "", "The file system whose backup setting is updated. Requires TiDB Cloud API credentials.")
-	cmd.Flags().Int32("retention-days", 0, "How many days a backup created after this call is kept (1-180).")
+	cmd.Flags().Int32("retention-days", 0, fmt.Sprintf("How many days a backup created after this call is kept (%d-%d).", tifs.MinBackupRetentionDays, tifs.MaxBackupRetentionDays))
 	markUsageRequired(cmd, "file-system-id", "retention-days")
 	return cmd
 }
@@ -321,8 +322,8 @@ func fsListFileSystemBackupsOptions(ctx commandContext) (tifs.ListFileSystemBack
 	if err != nil {
 		return tifs.ListFileSystemBackupsOptions{}, err
 	}
-	if limit < 0 || limit > 100 || (limit == 0 && ctx.FlagChanged("limit")) {
-		return tifs.ListFileSystemBackupsOptions{}, apperr.New("fs.backup_limit_invalid", "usage", 2, "--limit must be between 1 and 100; omit it for the server default of 20")
+	if limit < 0 || limit > tifs.MaxBackupListLimit || (limit == 0 && ctx.FlagChanged("limit")) {
+		return tifs.ListFileSystemBackupsOptions{}, apperr.New("fs.backup_limit_invalid", "usage", 2, fmt.Sprintf("--limit must be between 1 and %d; omit it for the server default of %d", tifs.MaxBackupListLimit, tifs.DefaultBackupListLimit))
 	}
 	beforeRaw, err := ctx.StringFlag("before")
 	if err != nil {
@@ -364,9 +365,8 @@ func fsDeleteFileSystemBackupOptions(ctx commandContext) (tifs.DeleteFileSystemB
 	if err != nil {
 		return tifs.DeleteFileSystemBackupOptions{}, err
 	}
-	if strings.TrimSpace(confirm) == "" {
-		return tifs.DeleteFileSystemBackupOptions{}, apperr.New("fs.missing_backup_confirmation", "usage", 2, "--confirm-backup-id is required for delete-file-system-backup; repeat the backup ID exactly, because a deleted archive has no recovery period")
-	}
+	// The service owns the confirmation rule (empty and mismatch share one code
+	// and one sentence), so parsing only passes the raw value through.
 	return tifs.DeleteFileSystemBackupOptions{FileSystemID: opts.FileSystemID, BackupID: opts.BackupID, ConfirmBackupID: confirm}, nil
 }
 
@@ -441,8 +441,7 @@ func fsUpdateFileSystemBackupSettingOptions(ctx commandContext) (tifs.UpdateFile
 	if err != nil {
 		return tifs.UpdateFileSystemBackupSettingOptions{}, err
 	}
-	if retentionDays < 1 || retentionDays > 180 {
-		return tifs.UpdateFileSystemBackupSettingOptions{}, apperr.New("fs.backup_retention_invalid", "usage", 2, "--retention-days must be between 1 and 180")
-	}
+	// The service validates the range before it builds a request, so the bound
+	// lives in one place.
 	return tifs.UpdateFileSystemBackupSettingOptions{FileSystemID: fileSystemID, RetentionDays: int(retentionDays)}, nil
 }

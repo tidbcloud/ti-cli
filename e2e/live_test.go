@@ -598,42 +598,49 @@ func TestLiveFSBackupRestore(t *testing.T) {
 			Days int `json:"days"`
 		} `json:"retention"`
 	}
-	if err := json.Unmarshal([]byte(setting.stdout), &originalSetting); err == nil && originalSetting.Retention.Days > 0 {
-		days := originalSetting.Retention.Days
-		t.Cleanup(func() {
-			restored := runTI(t, bin, "--profile", profileName, "fs", "update-file-system-backup-setting",
-				"--file-system-id", selected.FSTenantID, "--retention-days", strconv.Itoa(days))
-			if restored.exitCode != 0 {
-				restored.fail("restore retention window %d after the run", days)
-			}
-		})
+	if err := json.Unmarshal([]byte(setting.stdout), &originalSetting); err != nil || originalSetting.Retention.Days <= 0 {
+		t.Fatalf("decode live backup setting before changing it: %v\n%s", err, setting.stdout)
 	}
+	days := originalSetting.Retention.Days
+	t.Cleanup(func() {
+		restored := runTI(t, bin, "--profile", profileName, "fs", "update-file-system-backup-setting",
+			"--file-system-id", selected.FSTenantID, "--retention-days", strconv.Itoa(days))
+		if restored.exitCode != 0 {
+			restored.fail("restore retention window %d after the run", days)
+		}
+	})
 
 	updated := runTI(t, bin, "--profile", profileName, "fs", "update-file-system-backup-setting", "--file-system-id", selected.FSTenantID, "--retention-days", "14")
 	updated.wantExitCode(0)
 	updated.wantStdoutContains(`"days": 14`)
 
 	created := runTI(t, bin, "--profile", profileName, "fs", "create-file-system-backup", "--file-system-id", selected.FSTenantID, "--wait")
-	created.wantExitCode(0)
-	created.wantStdoutContains(`"file_system_id": "` + selected.FSTenantID + `"`)
-	created.wantStdoutContains(`"status": "ready"`)
 	var backup struct {
 		BackupID string `json:"backup_id"`
 		Status   string `json:"status"`
 	}
+	// Register the archive cleanup from the printed record before asserting: a
+	// failed wait still created the archive, and it must not outlive the test.
+	var cleanupBackupID string
+	_ = json.Unmarshal([]byte(created.stdout), &backup)
+	if backup.BackupID != "" {
+		cleanupBackupID = backup.BackupID
+		t.Cleanup(func() {
+			if cleanupBackupID == "" {
+				return
+			}
+			deleted := runTI(t, bin, "--profile", profileName, "fs", "delete-file-system-backup", "--file-system-id", selected.FSTenantID, "--backup-id", cleanupBackupID, "--confirm-backup-id", cleanupBackupID)
+			if deleted.exitCode != 0 {
+				deleted.fail("delete live backup %s after the run", cleanupBackupID)
+			}
+		})
+	}
+	created.wantExitCode(0)
+	created.wantStdoutContains(`"file_system_id": "` + selected.FSTenantID + `"`)
+	created.wantStdoutContains(`"status": "ready"`)
 	if err := json.Unmarshal([]byte(created.stdout), &backup); err != nil || backup.BackupID == "" || backup.Status != "ready" {
 		t.Fatalf("decode live backup: %v\n%s", err, created.stdout)
 	}
-	backupID := backup.BackupID
-	t.Cleanup(func() {
-		if backupID == "" {
-			return
-		}
-		deleted := runTI(t, bin, "--profile", profileName, "fs", "delete-file-system-backup", "--file-system-id", selected.FSTenantID, "--backup-id", backupID, "--confirm-backup-id", backupID)
-		if deleted.exitCode != 0 {
-			deleted.fail("delete live backup %s after the run", backupID)
-		}
-	})
 
 	describe := runTI(t, bin, "--profile", profileName, "fs", "describe-file-system-backup", "--file-system-id", selected.FSTenantID, "--backup-id", backup.BackupID, "--output", "text")
 	describe.wantExitCode(0)
@@ -721,7 +728,7 @@ func TestLiveFSBackupRestore(t *testing.T) {
 		"--file-system-id", selected.FSTenantID, "--backup-id", backup.BackupID)
 	missing.wantExitCode(1)
 	missing.wantStderrContains("was not found")
-	backupID = ""
+	cleanupBackupID = ""
 }
 
 func TestLiveFSVaultCommandSurface(t *testing.T) {

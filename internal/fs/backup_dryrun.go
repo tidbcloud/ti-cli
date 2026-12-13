@@ -138,6 +138,6 @@ func (s Service) DryRunUpdateFileSystemBackupSetting(ctx context.Context, comman
 		endpointDryRunCheck(endpoint, nil),
 		dryrun.Check{Name: "permission_requirement", Status: "passed", Message: string(authz.FSBackupSettingUpdate)},
 		dryrun.Check{Name: "file_system_id", Status: "passed", Message: fileSystemID},
-		dryrun.Check{Name: "retention_window", Status: "passed", Message: fmt.Sprintf("%d days (accepted range %d..%d)", opts.RetentionDays, minBackupRetentionDays, maxBackupRetentionDays)},
+		dryrun.Check{Name: "retention_window", Status: "passed", Message: fmt.Sprintf("%d days (accepted range %d..%d)", opts.RetentionDays, MinBackupRetentionDays, MaxBackupRetentionDays)},
 	), nil
 }

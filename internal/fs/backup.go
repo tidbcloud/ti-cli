@@ -18,13 +18,15 @@ import (
 )
 
 const (
-	// defaultBackupListLimit matches the server default and bounds one page.
-	defaultBackupListLimit = 20
-	maxBackupListLimit     = 100
-	// minBackupRetentionDays and maxBackupRetentionDays mirror the server's
+	// DefaultBackupListLimit matches the server default and bounds one page.
+	DefaultBackupListLimit = 20
+	// MaxBackupListLimit is the server's page cap; an over-limit flag fails
+	// locally instead of being clamped into an answer the caller did not ask for.
+	MaxBackupListLimit = 100
+	// MinBackupRetentionDays and MaxBackupRetentionDays mirror the server's
 	// accepted window; the tenant setting decides how long a new backup lives.
-	minBackupRetentionDays = 1
-	maxBackupRetentionDays = 180
+	MinBackupRetentionDays = 1
+	MaxBackupRetentionDays = 180
 	// defaultBackupWaitTimeout bounds one --wait. Backup and restore move table
 	// rows and object bytes, so they get more time than a metadata-only create.
 	defaultBackupWaitTimeout      = 30 * time.Minute
@@ -238,8 +240,8 @@ func (s Service) ListFileSystemBackups(ctx context.Context, opts ListFileSystemB
 	if err != nil {
 		return ListFileSystemBackupsResult{}, err
 	}
-	if opts.Limit < 0 || opts.Limit > maxBackupListLimit {
-		return ListFileSystemBackupsResult{}, apperr.New("fs.backup_limit_invalid", "usage", 2, fmt.Sprintf("--limit must be between 1 and %d; omit it for the server default of %d", maxBackupListLimit, defaultBackupListLimit))
+	if opts.Limit < 0 || opts.Limit > MaxBackupListLimit {
+		return ListFileSystemBackupsResult{}, apperr.New("fs.backup_limit_invalid", "usage", 2, fmt.Sprintf("--limit must be between 1 and %d; omit it for the server default of %d", MaxBackupListLimit, DefaultBackupListLimit))
 	}
 	client, creds, _, err := s.backupClient(ctx, opts.Profile, authz.FSBackupRead, "list file system backups")
 	if err != nil {
@@ -350,7 +352,9 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 		return result, apiContractError("restore response did not include a target tenant_id", nil)
 	}
 	if strings.TrimSpace(created.Target.APIKey) == "" {
-		return result, apperr.New("fs.restore_token_missing", "api", 1, fmt.Sprintf("restore %q of backup %q was accepted, but the response did not include the created file system's one-time owner token; inspect the restore with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s and rotate a token with the returned file system %s", created.RestoreID, backupID, fileSystemID, backupID, created.RestoreID, created.Target.TenantID))
+		result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
+		result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
+		return result, apperr.New("fs.restore_token_missing", "api", 1, fmt.Sprintf("restore %q of backup %q was accepted, but the response did not include the created file system's one-time owner token; inspect the restore with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s and generate a token for the returned file system %s with ti fs generate-file-system-token --file-system-id %s", created.RestoreID, backupID, fileSystemID, backupID, created.RestoreID, created.Target.TenantID, created.Target.TenantID))
 	}
 	result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
 	result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
@@ -480,9 +484,13 @@ func (s Service) waitForBackupReady(ctx context.Context, client *apifs.Client, c
 			if waitErr := backupWaitContextError(ctx, waitCtx, backupID, fileSystemID, s.backupWaitTimeout()); waitErr != nil {
 				return last, waitErr
 			}
-			// A poll failure is not a terminal state: the job keeps running, and the
-			// created ID must survive so the caller can inspect rather than re-create.
-			return last, backupPollFailedError(err, fileSystemID, backupID)
+			// Classify before wrapping: a gone archive, a rejected key and a missing
+			// permission must keep their own code and sentence. Only transport and
+			// 5xx failures are "the job keeps running" retry advice.
+			mapped := mapBackupError(err, fileSystemID, backupID, "")
+			return last, classifyPollFailure(err, mapped, func(detail string) error {
+				return backupPollFailedError(err, detail, fileSystemID, backupID)
+			})
 		}
 		last = mapAdminBackup(fileSystemID, current)
 		switch last.Status {
@@ -511,9 +519,25 @@ func (s Service) waitForRestoreReady(ctx context.Context, client *apifs.Client, 
 			if waitErr := restoreWaitContextError(ctx, waitCtx, fileSystemID, backupID, restoreID, s.backupWaitTimeout()); waitErr != nil {
 				return last, waitErr
 			}
-			return last, restorePollFailedError(err, fileSystemID, backupID, restoreID)
+			mapped := mapBackupError(err, fileSystemID, backupID, restoreID)
+			return last, classifyPollFailure(err, mapped, func(detail string) error {
+				return restorePollFailedError(err, detail, fileSystemID, backupID, restoreID)
+			})
 		}
-		last.FileSystemRestore = mapAdminRestore(fileSystemID, current)
+		observed := mapAdminRestore(fileSystemID, current)
+		// A job read may omit the display names (or, on an older row, the target
+		// id) that the create response already established. Merge the observation
+		// into the seed instead of replacing it.
+		if observed.TargetFileSystemID == "" {
+			observed.TargetFileSystemID = last.TargetFileSystemID
+		}
+		if observed.TargetDisplayName == "" {
+			observed.TargetDisplayName = last.TargetDisplayName
+		}
+		if observed.SourceDisplayName == "" {
+			observed.SourceDisplayName = last.SourceDisplayName
+		}
+		last.FileSystemRestore = observed
 		switch last.Status {
 		case restoreStatusReady:
 			return last, nil
@@ -597,8 +621,8 @@ func backupResourceID(raw, flag, kind, command string) (string, error) {
 }
 
 func validateBackupRetentionDays(days int) error {
-	if days < minBackupRetentionDays || days > maxBackupRetentionDays {
-		return apperr.New("fs.backup_retention_invalid", "usage", 2, fmt.Sprintf("--retention-days must be between %d and %d", minBackupRetentionDays, maxBackupRetentionDays))
+	if days < MinBackupRetentionDays || days > MaxBackupRetentionDays {
+		return apperr.New("fs.backup_retention_invalid", "usage", 2, fmt.Sprintf("--retention-days must be between %d and %d", MinBackupRetentionDays, MaxBackupRetentionDays))
 	}
 	return nil
 }
@@ -608,24 +632,32 @@ func backupRestorable(status string) bool {
 }
 
 // partialResultError carries the job state that explains a failed wait, so a
-// caller asking for JSON receives the record rather than only a sentence.
+// caller asking for JSON receives the record rather than only a sentence. The
+// underlying error is kept so authentication/authorization categories and the
+// transport cause survive the wrapping.
 type partialResultError struct {
-	code    string
-	message string
-	result  any
+	code     string
+	category string
+	exitCode int
+	message  string
+	result   any
+	cause    error
 }
 
 func (e *partialResultError) Error() string         { return e.message }
+func (e *partialResultError) Unwrap() error         { return e.cause }
 func (e *partialResultError) StructuredResult() any { return e.result }
 func (e *partialResultError) AppError() *apperr.Error {
-	return apperr.New(e.code, "runtime", 1, e.message)
+	return apperr.Wrap(e.code, e.category, e.exitCode, e.message, e.cause)
 }
 
 func backupFailedError(backup FileSystemBackup) error {
 	return &partialResultError{
-		code:    "fs.backup_failed",
-		message: fmt.Sprintf("backup %q of file system %q failed: %s", backup.BackupID, backup.FileSystemID, errorOrDefault(backup.LastError)),
-		result:  backup,
+		code:     "fs.backup_failed",
+		category: "runtime",
+		exitCode: 1,
+		message:  fmt.Sprintf("backup %q of file system %q failed: %s", backup.BackupID, backup.FileSystemID, errorOrDefault(backup.LastError)),
+		result:   backup,
 	}
 }
 
@@ -635,9 +667,11 @@ func restoreFailedError(result RestoreFileSystemBackupResult) error {
 		message += fmt.Sprintf("; the target file system was kept; delete it with ti fs delete-file-system --file-system-id %s --confirm-file-system-name %s", result.TargetFileSystemID, result.TargetDisplayName)
 	}
 	return &partialResultError{
-		code:    "fs.restore_failed",
-		message: message,
-		result:  result,
+		code:     "fs.restore_failed",
+		category: "runtime",
+		exitCode: 1,
+		message:  message,
+		result:   result,
 	}
 }
 
@@ -672,7 +706,14 @@ func withPartialResult(err error, result any) error {
 	if err == nil || result == nil {
 		return err
 	}
-	return &partialResultError{code: apperr.CodeFor(err), message: apperr.MessageFor(err), result: result}
+	return &partialResultError{
+		code:     apperr.CodeFor(err),
+		category: apperr.CategoryFor(err),
+		exitCode: apperr.ExitCodeFor(err),
+		message:  apperr.MessageFor(err),
+		result:   result,
+		cause:    err,
+	}
 }
 
 // withoutStructuredResult keeps the message of a failed nested job but drops its
@@ -684,19 +725,40 @@ func withoutStructuredResult(err error) error {
 	return apperr.New(apperr.CodeFor(err), "runtime", 1, apperr.MessageFor(err))
 }
 
-// backupPollFailedError reports a poll that failed while the job keeps running.
-// The created backup ID and the inspection command are in the message, so the
-// caller never has to queue a second backup to find out what happened.
-func backupPollFailedError(err error, fileSystemID, backupID string) error {
+// classifyPollFailure keeps the server's own classification where it is useful:
+// a gone job, a rejected key, a missing permission or another client error is
+// returned as mapped. Transport failures and 5xx responses are the ones where
+// the job may still be running, so those become fs.*_wait_failed with the cause
+// sentence and the inspection command.
+func classifyPollFailure(err, mapped error, waitFailed func(detail string) error) error {
+	var apiErr *api.Error
+	if !errors.As(err, &apiErr) {
+		return waitFailed(apperr.MessageFor(mapped))
+	}
+	switch apiErr.StatusCode {
+	case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden,
+		http.StatusBadRequest, http.StatusConflict:
+		return mapped
+	}
+	if apiErr.StatusCode >= http.StatusInternalServerError {
+		return waitFailed(apperr.MessageFor(mapped))
+	}
+	return mapped
+}
+
+// backupPollFailedError reports a transport/5xx poll failure while the job keeps
+// running. The created backup ID and the inspection command are in the message,
+// so the caller never has to queue a second backup to find out what happened.
+func backupPollFailedError(err error, detail, fileSystemID, backupID string) error {
 	return apperr.Wrap("fs.backup_wait_failed", "runtime", 1,
-		fmt.Sprintf("backup %q of file system %q could not be polled; the job keeps running; inspect it with ti fs describe-file-system-backup --file-system-id %s --backup-id %s", backupID, fileSystemID, fileSystemID, backupID), err)
+		fmt.Sprintf("backup %q of file system %q could not be polled: %s; the job keeps running; inspect it with ti fs describe-file-system-backup --file-system-id %s --backup-id %s", backupID, fileSystemID, detail, fileSystemID, backupID), err)
 }
 
 // restorePollFailedError is the same contract for a restore: the created target
 // is not re-created on a poll failure, it is inspected with the returned id.
-func restorePollFailedError(err error, fileSystemID, backupID, restoreID string) error {
+func restorePollFailedError(err error, detail, fileSystemID, backupID, restoreID string) error {
 	return apperr.Wrap("fs.restore_wait_failed", "runtime", 1,
-		fmt.Sprintf("restore %q of backup %q in file system %q could not be polled; the job keeps running; inspect it with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s", restoreID, backupID, fileSystemID, fileSystemID, backupID, restoreID), err)
+		fmt.Sprintf("restore %q of backup %q in file system %q could not be polled: %s; the job keeps running; inspect it with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s", restoreID, backupID, fileSystemID, detail, fileSystemID, backupID, restoreID), err)
 }
 
 func backupWaitContextError(parent, waitCtx context.Context, backupID, fileSystemID string, timeout time.Duration) error {
