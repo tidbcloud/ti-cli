@@ -518,6 +518,12 @@ func TestCreateFileSystemBackupPollRateLimitKeepsWaitFailed(t *testing.T) {
 	if got := apperr.CodeFor(err); got != "fs.backup_wait_failed" {
 		t.Fatalf("code = %q, want fs.backup_wait_failed: %q", got, apperr.MessageFor(err))
 	}
+	if !strings.Contains(apperr.MessageFor(err), "the service is rate limiting requests") {
+		t.Fatalf("message = %q, want the fixed rate-limit sentence", apperr.MessageFor(err))
+	}
+	if strings.Contains(apperr.MessageFor(err), "slow down") {
+		t.Fatalf("message = %q, must not splice the server body", apperr.MessageFor(err))
+	}
 }
 
 // TestCreateFileSystemBackupPollDecodeFailureKeepsWaitFailed pins an undecodable
@@ -582,6 +588,12 @@ func TestWaitResolvesTheCatalogOnce(t *testing.T) {
 	if got := catalogRequests.Load(); got != 1 {
 		t.Fatalf("catalog requests = %d, want 1 for create + wait", got)
 	}
+	// The stuck post must still be the timeout, not a resolver failure.
+	if _, err := service.CreateFileSystemBackup(context.Background(), CreateFileSystemBackupOptions{
+		Profile: testProfile(), FileSystemID: "tenant-1", Wait: true,
+	}); apperr.CodeFor(err) != "fs.operation_wait_timeout" {
+		t.Fatalf("stuck wait code = %q, want fs.operation_wait_timeout", apperr.CodeFor(err))
+	}
 }
 
 // TestRestoreWaitResolvesTheCatalogOnce is the restore sibling: archive read,
@@ -633,5 +645,143 @@ func TestRestoreWaitResolvesTheCatalogOnce(t *testing.T) {
 	}
 	if got := catalogRequests.Load(); got != 1 {
 		t.Fatalf("catalog requests = %d, want 1 for archive read + create + wait", got)
+	}
+	if _, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+		Profile: testProfile(), FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true,
+	}); apperr.CodeFor(err) != "fs.operation_wait_timeout" {
+		t.Fatalf("stuck wait code = %q, want fs.operation_wait_timeout", apperr.CodeFor(err))
+	}
+}
+
+// TestWaitCancellationKeepsTheRecord pins the cancellation sentence: no timeout
+// budget, the created ID, and the record the command renders.
+func TestWaitCancellationKeepsTheRecord(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+				"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "pending",
+				"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+			})
+			return
+		}
+		cancel()
+		writeAdminJSON(t, w, http.StatusOK, map[string]any{
+			"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "snapshotting",
+			"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+		})
+	})
+	result, err := service.CreateFileSystemBackup(ctx, CreateFileSystemBackupOptions{
+		Profile: profile, FileSystemID: "tenant-1", Wait: true,
+	})
+	if got := apperr.CodeFor(err); got != "fs.operation_wait_canceled" {
+		t.Fatalf("code = %q, want fs.operation_wait_canceled", got)
+	}
+	message := apperr.MessageFor(err)
+	if strings.Contains(message, "within") {
+		t.Fatalf("message = %q, cancellation must not carry the budget", message)
+	}
+	if !strings.Contains(message, "waiting was canceled and the job keeps running") {
+		t.Fatalf("message = %q", message)
+	}
+	if result.BackupID != "bk_1" {
+		t.Fatalf("result = %#v, want the created backup", result)
+	}
+}
+
+// TestCreateBackupNetworkFailureNamesTheListCommand pins the create advice: a
+// transport failure may still have reached the server, so the error tells the
+// caller to list before retrying.
+func TestCreateBackupNetworkFailureNamesTheListCommand(t *testing.T) {
+	service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("response writer cannot be hijacked")
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	})
+	_, err := service.CreateFileSystemBackup(context.Background(), CreateFileSystemBackupOptions{
+		Profile: profile, FileSystemID: "tenant-1", Wait: true,
+	})
+	if got := apperr.CodeFor(err); got != "api.network_error" {
+		t.Fatalf("code = %q, want api.network_error", got)
+	}
+	for _, want := range []string{"may have been accepted", "ti fs list-file-system-backups --file-system-id tenant-1"} {
+		if !strings.Contains(apperr.MessageFor(err), want) {
+			t.Fatalf("message = %q, want %q", apperr.MessageFor(err), want)
+		}
+	}
+}
+
+// TestRestorePollTransportAndRateLimitAreWaitFailed covers the restore siblings
+// of the transport/429 classes: the target record and the inspection command
+// survive, and 429 never splices the server body.
+func TestRestorePollTransportAndRateLimitAreWaitFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		handle func(http.ResponseWriter, *http.Request)
+		want   string
+	}{
+		{
+			name: "transport",
+			handle: func(w http.ResponseWriter, _ *http.Request) {
+				hijacker, ok := w.(http.Hijacker)
+				if !ok {
+					t.Errorf("response writer cannot be hijacked")
+					return
+				}
+				conn, _, err := hijacker.Hijack()
+				if err != nil {
+					t.Errorf("hijack: %v", err)
+					return
+				}
+				_ = conn.Close()
+			},
+			want: "the connection failed before the server answered",
+		},
+		{
+			name: "rate limit",
+			handle: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, `{"error":"slow down"}`, http.StatusTooManyRequests)
+			},
+			want: "the service is rate limiting requests",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
+					writeAdminJSON(t, w, http.StatusOK, readyBackup())
+				case r.Method == http.MethodPost:
+					writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+						"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending",
+						"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+						"source": map[string]any{"tenant_id": "tenant-1"},
+						"target": map[string]any{"tenant_id": "tenant-2", "api_key": "owner-token"},
+					})
+				default:
+					tc.handle(w, r)
+				}
+			})
+			result, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+				Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true,
+			})
+			if got := apperr.CodeFor(err); got != "fs.restore_wait_failed" {
+				t.Fatalf("code = %q, want fs.restore_wait_failed: %q", got, apperr.MessageFor(err))
+			}
+			if !strings.Contains(apperr.MessageFor(err), tc.want) || !strings.Contains(apperr.MessageFor(err), "describe-file-system-restore-job") {
+				t.Fatalf("message = %q", apperr.MessageFor(err))
+			}
+			if result.RestoreID != "rs_1" || result.TargetFileSystemID != "tenant-2" {
+				t.Fatalf("result = %#v, want the created restore", result)
+			}
+		})
 	}
 }

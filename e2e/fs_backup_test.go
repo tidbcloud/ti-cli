@@ -31,6 +31,7 @@ type fakeBackupAdmin struct {
 	deletes     int
 	tenantPosts int
 	restoreBody string
+	pollFailure int
 }
 
 type fakeBackupRow struct {
@@ -181,6 +182,10 @@ func (a *fakeBackupAdmin) serveBackupItem(w http.ResponseWriter, r *http.Request
 	}
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
+		if a.pollFailure != 0 {
+			http.Error(w, `{"error":"transient"}`, a.pollFailure)
+			return
+		}
 		if row.Status == "pending" && row.AutoReady {
 			row.Status = "ready"
 			row.Phase = "verify"
@@ -497,4 +502,41 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 		t.Fatalf("dry-runs changed the delete count: %d", admin.deletes)
 	}
 	admin.mu.Unlock()
+}
+
+// TestFSBackupWaitPollFailureThroughBinary pins the black-box path the unit
+// tests cannot see: a failed poll keeps the created archive and prints the
+// inspection command, and the CLI does not queue a second backup.
+func TestFSBackupWaitPollFailureThroughBinary(t *testing.T) {
+	bin := tiBinary(t)
+	home := t.TempDir()
+	admin := newFakeBackupAdmin()
+	admin.pollFailure = http.StatusInternalServerError
+	adminServer := httptest.NewServer(admin)
+	defer adminServer.Close()
+	regionsServer := newFakeFSRegions(t, fakeFSRegion{RegionCode: "aws-us-east-1", CloudProvider: "aws", ServiceAddress: adminServer.URL})
+	env := []string{
+		"HOME=" + home,
+		"TI_ALLOW_TEST_ENDPOINTS=1",
+		"TI_TEST_FS_REGIONS_URL=" + regionsServer.URL,
+		"TI_REGION_CODE=aws-us-east-1",
+		"TIDB_CLOUD_PUBLIC_KEY=backup-public",
+		"TIDB_CLOUD_PRIVATE_KEY=backup-private",
+	}
+	configured := runTIWithInput(t, bin, "", env, "configure", "--profile", "stage", "--non-interactive")
+	configured.wantExitCode(0)
+	env = append(env, "TI_REGION_CODE=")
+	failed := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "create-file-system-backup",
+		"--file-system-id", "tenant-src", "--wait")
+	failed.wantExitCode(1)
+	failed.wantStdoutContains(`"backup_id": "bk_1"`)
+	failed.wantStdoutContains(`"status": "pending"`)
+	failed.wantStderrContains("the job keeps running")
+	failed.wantStderrContains("describe-file-system-backup")
+
+	admin.mu.Lock()
+	defer admin.mu.Unlock()
+	if admin.nextBackup != 1 {
+		t.Fatalf("backups created = %d, want the single accepted one", admin.nextBackup)
+	}
 }

@@ -249,8 +249,9 @@ of the CLI.
 - A failed wait becomes `fs.operation_wait_timeout` /
   `fs.operation_wait_canceled`, and a failed job becomes `fs.backup_failed` /
   `fs.restore_failed`. All four carry the last observed record as their
-  structured result. A restore that created its target keeps
-  `target_file_system_id` in that record.
+  structured result; the archive wait nested inside a restore drops that
+  archive payload by design, while the restore record keeps its target. A
+  restore that created its target keeps `target_file_system_id` in that record.
 - A failed poll while the job keeps running is `fs.backup_wait_failed` /
   `fs.restore_wait_failed`; the message names the created ID and the
   `describe` command, and the structured result is the created (or last
@@ -305,11 +306,13 @@ used.
 ### `internal/fs`
 
 `backup.go` holds the options and results, flag-independent validation, the
-backup/restore/setting flows, the wait loops, and the error mapping.
+backup/restore/setting flows, and the mappers. `backup_wait.go` holds the wait
+loops, their error classification and the partial-result wrapper;
 `backup_render.go` holds the text renderers and `backup_dryrun.go` the dry-run
-plans. It reuses `adminTenantClient` for credentials,
-region resolution, retries and permission context, and
-`storeCreatedFileSystemCredentials` for the token the restore response returns.
+plans. It reuses `adminTenantClient` for credentials and region resolution and
+`adminClientAtEndpoint` to build the read/poll clients from the endpoint the
+create already resolved, plus `storeCreatedFileSystemCredentials` for the token
+the restore response returns.
 It never provisions a tenant itself and never talks to the file system's data
 plane.
 
