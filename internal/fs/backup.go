@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/tidbcloud/ti-cli/internal/api"
@@ -15,7 +14,6 @@ import (
 	"github.com/tidbcloud/ti-cli/internal/apperr"
 	"github.com/tidbcloud/ti-cli/internal/authz"
 	"github.com/tidbcloud/ti-cli/internal/config"
-	"github.com/tidbcloud/ti-cli/internal/dryrun"
 	"github.com/tidbcloud/ti-cli/internal/fs/fscred"
 )
 
@@ -29,10 +27,8 @@ const (
 	maxBackupRetentionDays = 180
 	// defaultBackupWaitTimeout bounds one --wait. Backup and restore move table
 	// rows and object bytes, so they get more time than a metadata-only create.
-	defaultBackupWaitTimeout        = 30 * time.Minute
-	defaultBackupWaitPollInterval   = 5 * time.Second
-	defaultRestoreTargetWaitTimeout = 10 * time.Minute
-	defaultRestoreTargetPollPeriod  = 2 * time.Second
+	defaultBackupWaitTimeout      = 30 * time.Minute
+	defaultBackupWaitPollInterval = 5 * time.Second
 )
 
 // backupStatusReady and friends are the server's backup lifecycle values. A
@@ -227,7 +223,7 @@ func (s Service) CreateFileSystemBackup(ctx context.Context, opts CreateFileSyst
 	case backupStatusFailed:
 		return backup, backupFailedError(backup)
 	default:
-		waited, waitErr := s.waitForBackupReady(ctx, client, creds, fileSystemID, backup.BackupID)
+		waited, waitErr := s.waitForBackupReady(ctx, client, creds, fileSystemID, backup.BackupID, backup)
 		if waitErr != nil {
 			return waited, withPartialResult(waitErr, waited)
 		}
@@ -338,7 +334,7 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 		if !opts.Wait {
 			return result, apperr.New("fs.backup_not_restorable", "runtime", 1, fmt.Sprintf("backup %q of file system %q is %s and cannot be restored; create it again with --wait, or inspect it with ti fs describe-file-system-backup --file-system-id %s --backup-id %s", backupID, fileSystemID, backup.Status, fileSystemID, backupID))
 		}
-		if _, waitErr := s.waitForBackupReady(ctx, client, creds, fileSystemID, backupID); waitErr != nil {
+		if _, waitErr := s.waitForBackupReady(ctx, client, creds, fileSystemID, backupID, FileSystemBackup{FileSystemID: fileSystemID, BackupID: backupID}); waitErr != nil {
 			return result, withoutStructuredResult(waitErr)
 		}
 	}
@@ -371,23 +367,11 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	case restoreStatusFailed, restoreStatusRolledBack:
 		return result, restoreFailedError(result)
 	default:
-		restore, waitErr := s.waitForRestoreReady(ctx, client, creds, fileSystemID, backupID, result.RestoreID)
-		// The job read does not carry the create-only token, and an older/mined row may
-		// omit the target name: keep what the create response established.
-		if restore.TargetFileSystemID == "" {
-			restore.TargetFileSystemID = result.TargetFileSystemID
-		}
-		if restore.TargetDisplayName == "" {
-			restore.TargetDisplayName = result.TargetDisplayName
-		}
-		if restore.SourceDisplayName == "" {
-			restore.SourceDisplayName = result.SourceDisplayName
-		}
-		result.FileSystemRestore = restore
+		waited, waitErr := s.waitForRestoreReady(ctx, client, creds, fileSystemID, backupID, result.RestoreID, result)
 		if waitErr != nil {
-			return result, withPartialResult(waitErr, result)
+			return waited, withPartialResult(waitErr, waited)
 		}
-		return result, nil
+		return waited, nil
 	}
 }
 
@@ -476,137 +460,6 @@ func (s Service) UpdateFileSystemBackupSetting(ctx context.Context, opts UpdateF
 	return mapAdminBackupSetting(fileSystemID, setting), nil
 }
 
-func (s Service) DryRunCreateFileSystemBackup(ctx context.Context, commandPath string, opts CreateFileSystemBackupOptions) (dryrun.Result, error) {
-	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "create-file-system-backup")
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	_, _, endpoint, err := s.backupClient(ctx, opts.Profile, authz.FSBackupCreate, "create a file system backup")
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	checks := []dryrun.Check{
-		{Name: "config_and_credentials", Status: "passed", Message: fmt.Sprintf("profile %q loaded", profileName(opts.Profile))},
-		endpointDryRunCheck(endpoint, nil),
-		{Name: "permission_requirement", Status: "passed", Message: string(authz.FSBackupCreate)},
-		{Name: "file_system_id", Status: "passed", Message: fileSystemID},
-		{Name: "request_construction", Status: "passed", Message: "normal execution snapshots the tenant's metadata tables in one transaction and pins the objects they reference; the retention window comes from the tenant's backup setting, and the archive becomes restorable only after the job finishes"},
-	}
-	if opts.Wait {
-		checks = append(checks, dryrun.Check{Name: "post_create_wait", Status: "passed", Message: fmt.Sprintf("normal execution follows the job until it is ready or has failed, up to %s", s.backupWaitTimeout())})
-	}
-	return dryrun.New(
-		commandPath,
-		"create_file_system_backup",
-		dryrun.RequestSummary{
-			Method:      http.MethodPost,
-			Path:        "/v1/admin/tenants/" + fileSystemID + "/backups",
-			Description: "authenticated with the selected profile's TiDB Cloud API-key headers",
-		},
-		checks...,
-	), nil
-}
-
-func (s Service) DryRunDeleteFileSystemBackup(ctx context.Context, commandPath string, opts DeleteFileSystemBackupOptions) (dryrun.Result, error) {
-	fileSystemID, backupID, err := s.deleteBackupInputs(opts)
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	_, _, endpoint, err := s.backupClient(ctx, opts.Profile, authz.FSBackupDelete, "delete a file system backup")
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	return dryrun.New(
-		commandPath,
-		"delete_file_system_backup",
-		dryrun.RequestSummary{
-			Method:      http.MethodDelete,
-			Path:        "/v1/admin/tenants/" + fileSystemID + "/backups/" + backupID,
-			Description: "normal execution removes the archive and its pin records; a backup that is still running or still feeding a restore is refused by the server",
-		},
-		dryrun.Check{Name: "config_and_credentials", Status: "passed", Message: fmt.Sprintf("profile %q loaded", profileName(opts.Profile))},
-		endpointDryRunCheck(endpoint, nil),
-		dryrun.Check{Name: "permission_requirement", Status: "passed", Message: string(authz.FSBackupDelete)},
-		dryrun.Check{Name: "file_system_id", Status: "passed", Message: fileSystemID},
-		dryrun.Check{Name: "backup_id", Status: "passed", Message: backupID},
-		dryrun.Check{Name: "delete_confirmation", Status: "passed", Message: fmt.Sprintf("%q matches the backup ID", strings.TrimSpace(opts.ConfirmBackupID))},
-	), nil
-}
-
-func (s Service) DryRunRestoreFileSystemBackup(ctx context.Context, commandPath string, opts RestoreFileSystemBackupOptions) (dryrun.Result, error) {
-	_, fileSystemID, backupID, displayName, labels, err := s.restoreInputs(opts)
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	_, _, endpoint, err := s.backupClient(ctx, opts.Profile, authz.FSRestoreCreate, "restore a file system backup")
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	checks := []dryrun.Check{
-		{Name: "config_and_credentials", Status: "passed", Message: fmt.Sprintf("profile %q loaded", profileName(opts.Profile))},
-		endpointDryRunCheck(endpoint, nil),
-		{Name: "permission_requirement", Status: "passed", Message: string(authz.FSRestoreCreate)},
-		{Name: "file_system_id", Status: "passed", Message: fileSystemID},
-		{Name: "backup_id", Status: "passed", Message: backupID},
-		{Name: "backup_restorability", Status: "passed", Message: "normal execution reads the backup first and refuses to queue a restore unless it is ready or materialized"},
-	}
-	target := "a server-assigned display name"
-	if displayName != nil {
-		target = fmt.Sprintf("%q", *displayName)
-	}
-	checks = append(checks, dryrun.Check{Name: "target_file_system", Status: "passed", Message: fmt.Sprintf("normal execution has the server create a file system with display name %s, stores its one-time owner token in the selected profile, and reports the target", target)})
-	if len(labels) > 0 {
-		checks = append(checks, dryrun.Check{Name: "target_labels", Status: "passed", Message: fmt.Sprintf("%d label(s) are applied to the created file system", len(labels))})
-	}
-	if opts.Wait {
-		checks = append(checks, dryrun.Check{Name: "post_create_wait", Status: "passed", Message: fmt.Sprintf("normal execution follows the restore until it is ready, failed or rolled back, up to %s", s.backupWaitTimeout())})
-	}
-	request := apifs.AdminRestoreCreateRequest{Label: labels}
-	if displayName != nil {
-		request.DisplayName = *displayName
-	}
-	return dryrun.New(
-		commandPath,
-		"restore_file_system_backup",
-		dryrun.RequestSummary{
-			Method:      http.MethodPost,
-			Path:        "/v1/admin/tenants/" + fileSystemID + "/backups/" + backupID + "/restore-jobs",
-			Body:        request,
-			Description: "authenticated with the selected profile's TiDB Cloud API-key headers",
-		},
-		checks...,
-	), nil
-}
-
-func (s Service) DryRunUpdateFileSystemBackupSetting(ctx context.Context, commandPath string, opts UpdateFileSystemBackupSettingOptions) (dryrun.Result, error) {
-	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "update-file-system-backup-setting")
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	if err := validateBackupRetentionDays(opts.RetentionDays); err != nil {
-		return dryrun.Result{}, err
-	}
-	_, _, endpoint, err := s.backupClient(ctx, opts.Profile, authz.FSBackupSettingUpdate, "update a file system backup setting")
-	if err != nil {
-		return dryrun.Result{}, err
-	}
-	return dryrun.New(
-		commandPath,
-		"update_file_system_backup_setting",
-		dryrun.RequestSummary{
-			Method:      http.MethodPut,
-			Path:        "/v1/admin/tenants/" + fileSystemID + "/backup-setting",
-			Body:        apifs.AdminBackupSettingRequest{Retention: &apifs.AdminBackupRetentionUpdate{Days: opts.RetentionDays}},
-			Description: "normal execution stores the tenant's own window; it applies to backups created after the call",
-		},
-		dryrun.Check{Name: "config_and_credentials", Status: "passed", Message: fmt.Sprintf("profile %q loaded", profileName(opts.Profile))},
-		endpointDryRunCheck(endpoint, nil),
-		dryrun.Check{Name: "permission_requirement", Status: "passed", Message: string(authz.FSBackupSettingUpdate)},
-		dryrun.Check{Name: "file_system_id", Status: "passed", Message: fileSystemID},
-		dryrun.Check{Name: "retention_window", Status: "passed", Message: fmt.Sprintf("%d days (accepted range %d..%d)", opts.RetentionDays, minBackupRetentionDays, maxBackupRetentionDays)},
-	), nil
-}
-
 func (s Service) backupClient(ctx context.Context, profile *config.Profile, permission authz.Permission, action string) (*apifs.Client, apifs.TiDBCloudCredentials, endpoints.Endpoint, error) {
 	return s.adminTenantClient(ctx, profile, permission, action)
 }
@@ -615,19 +468,21 @@ func (s Service) backupClient(ctx context.Context, profile *config.Profile, perm
 // the wait budget is spent. A failure returns the final record as a structured
 // partial result, so a caller that asked for JSON still receives the archive
 // state that explains the error.
-func (s Service) waitForBackupReady(ctx context.Context, client *apifs.Client, creds apifs.TiDBCloudCredentials, fileSystemID, backupID string) (FileSystemBackup, error) {
+func (s Service) waitForBackupReady(ctx context.Context, client *apifs.Client, creds apifs.TiDBCloudCredentials, fileSystemID, backupID string, seed FileSystemBackup) (FileSystemBackup, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, s.backupWaitTimeout())
 	defer cancel()
 	ticker := time.NewTicker(s.backupWaitPollInterval())
 	defer ticker.Stop()
-	var last FileSystemBackup
+	last := seed
 	for {
 		current, err := client.GetAdminBackup(waitCtx, creds, fileSystemID, backupID)
 		if err != nil {
 			if waitErr := backupWaitContextError(ctx, waitCtx, backupID, fileSystemID, s.backupWaitTimeout()); waitErr != nil {
 				return last, waitErr
 			}
-			return FileSystemBackup{}, mapBackupError(err, fileSystemID, backupID, "")
+			// A poll failure is not a terminal state: the job keeps running, and the
+			// created ID must survive so the caller can inspect rather than re-create.
+			return last, backupPollFailedError(err, fileSystemID, backupID)
 		}
 		last = mapAdminBackup(fileSystemID, current)
 		switch last.Status {
@@ -644,26 +499,26 @@ func (s Service) waitForBackupReady(ctx context.Context, client *apifs.Client, c
 	}
 }
 
-func (s Service) waitForRestoreReady(ctx context.Context, client *apifs.Client, creds apifs.TiDBCloudCredentials, fileSystemID, backupID, restoreID string) (FileSystemRestore, error) {
+func (s Service) waitForRestoreReady(ctx context.Context, client *apifs.Client, creds apifs.TiDBCloudCredentials, fileSystemID, backupID, restoreID string, seed RestoreFileSystemBackupResult) (RestoreFileSystemBackupResult, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, s.backupWaitTimeout())
 	defer cancel()
 	ticker := time.NewTicker(s.backupWaitPollInterval())
 	defer ticker.Stop()
-	var last FileSystemRestore
+	last := seed
 	for {
 		current, err := client.GetAdminRestore(waitCtx, creds, fileSystemID, backupID, restoreID)
 		if err != nil {
 			if waitErr := restoreWaitContextError(ctx, waitCtx, fileSystemID, backupID, restoreID, s.backupWaitTimeout()); waitErr != nil {
 				return last, waitErr
 			}
-			return FileSystemRestore{}, mapBackupError(err, fileSystemID, backupID, restoreID)
+			return last, restorePollFailedError(err, fileSystemID, backupID, restoreID)
 		}
-		last = mapAdminRestore(fileSystemID, current)
+		last.FileSystemRestore = mapAdminRestore(fileSystemID, current)
 		switch last.Status {
 		case restoreStatusReady:
 			return last, nil
 		case restoreStatusFailed, restoreStatusRolledBack:
-			return last, restoreFailedError(RestoreFileSystemBackupResult{FileSystemRestore: last})
+			return last, restoreFailedError(last)
 		}
 		select {
 		case <-waitCtx.Done():
@@ -775,9 +630,13 @@ func backupFailedError(backup FileSystemBackup) error {
 }
 
 func restoreFailedError(result RestoreFileSystemBackupResult) error {
+	message := fmt.Sprintf("restore %q of backup %q into file system %q is %s: %s", result.RestoreID, result.BackupID, result.TargetFileSystemID, result.Status, errorOrDefault(result.LastError))
+	if result.TargetFileSystemID != "" && result.TargetDisplayName != "" {
+		message += fmt.Sprintf("; the target file system was kept; delete it with ti fs delete-file-system --file-system-id %s --confirm-file-system-name %s", result.TargetFileSystemID, result.TargetDisplayName)
+	}
 	return &partialResultError{
 		code:    "fs.restore_failed",
-		message: fmt.Sprintf("restore %q of backup %q into file system %q is %s: %s", result.RestoreID, result.BackupID, result.TargetFileSystemID, result.Status, errorOrDefault(result.LastError)),
+		message: message,
 		result:  result,
 	}
 }
@@ -823,6 +682,21 @@ func withoutStructuredResult(err error) error {
 		return err
 	}
 	return apperr.New(apperr.CodeFor(err), "runtime", 1, apperr.MessageFor(err))
+}
+
+// backupPollFailedError reports a poll that failed while the job keeps running.
+// The created backup ID and the inspection command are in the message, so the
+// caller never has to queue a second backup to find out what happened.
+func backupPollFailedError(err error, fileSystemID, backupID string) error {
+	return apperr.Wrap("fs.backup_wait_failed", "runtime", 1,
+		fmt.Sprintf("backup %q of file system %q could not be polled; the job keeps running; inspect it with ti fs describe-file-system-backup --file-system-id %s --backup-id %s", backupID, fileSystemID, fileSystemID, backupID), err)
+}
+
+// restorePollFailedError is the same contract for a restore: the created target
+// is not re-created on a poll failure, it is inspected with the returned id.
+func restorePollFailedError(err error, fileSystemID, backupID, restoreID string) error {
+	return apperr.Wrap("fs.restore_wait_failed", "runtime", 1,
+		fmt.Sprintf("restore %q of backup %q in file system %q could not be polled; the job keeps running; inspect it with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s", restoreID, backupID, fileSystemID, fileSystemID, backupID, restoreID), err)
 }
 
 func backupWaitContextError(parent, waitCtx context.Context, backupID, fileSystemID string, timeout time.Duration) error {
@@ -933,147 +807,4 @@ func mapAdminBackupSetting(fileSystemID string, setting apifs.AdminBackupSetting
 		FileSystemID: setting.TenantID,
 		Retention:    BackupRetention{Days: setting.Retention.Days},
 	}
-}
-
-func (r FileSystemBackup) Human() string {
-	lines := []string{
-		"File system ID: " + r.FileSystemID,
-		"Backup ID: " + r.BackupID,
-		"Status: " + r.Status,
-	}
-	if r.Phase != "" {
-		lines = append(lines, "Phase: "+r.Phase)
-	}
-	if r.SnapshotAt != nil {
-		lines = append(lines, "Snapshot: "+formatTime(*r.SnapshotAt))
-	}
-	lines = append(lines,
-		fmt.Sprintf("Rows: %d", r.RowCount),
-		fmt.Sprintf("Objects: %d", r.ObjectCount),
-		fmt.Sprintf("Object bytes: %d", r.ObjectBytes),
-		"Created: "+formatTime(r.CreatedAt),
-		"Updated: "+formatTime(r.UpdatedAt),
-	)
-	if r.ExpiresAt != nil {
-		lines = append(lines, "Expires: "+formatTime(*r.ExpiresAt))
-	}
-	if r.MaterializedAt != nil {
-		lines = append(lines, "Materialized: "+formatTime(*r.MaterializedAt))
-	}
-	if r.CreatedBy != "" {
-		lines = append(lines, "Created by: "+r.CreatedBy)
-	}
-	if r.LastError != "" {
-		lines = append(lines, "Last error: "+r.LastError)
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (r ListFileSystemBackupsResult) Human() string {
-	if len(r.Backups) == 0 {
-		return fmt.Sprintf("File system %s has no backups.", r.FileSystemID)
-	}
-	var out strings.Builder
-	writer := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(writer, "BACKUP_ID\tSTATUS\tROWS\tOBJECTS\tBYTES\tCREATED\tEXPIRES")
-	for _, backup := range r.Backups {
-		expires := "-"
-		if backup.ExpiresAt != nil {
-			expires = formatTime(*backup.ExpiresAt)
-		}
-		_, _ = fmt.Fprintf(writer, "%s\t%s\t%d\t%d\t%d\t%s\t%s\n", backup.BackupID, backup.Status, backup.RowCount, backup.ObjectCount, backup.ObjectBytes, formatTime(backup.CreatedAt), expires)
-	}
-	_ = writer.Flush()
-	_, _ = fmt.Fprintf(&out, "Shown %d backup(s).", len(r.Backups))
-	if r.NextBefore != nil {
-		_, _ = fmt.Fprintf(&out, " Next page: --before %s, or pass --all to walk every page.", r.NextBefore.UTC().Format(time.RFC3339Nano))
-	}
-	return out.String()
-}
-
-func restoreFileSystemLabel(id, displayName string) string {
-	if displayName == "" {
-		return id
-	}
-	return id + " (" + displayName + ")"
-}
-
-func (r FileSystemRestore) Human() string {
-	lines := []string{
-		"Source file system ID: " + restoreFileSystemLabel(r.FileSystemID, r.SourceDisplayName),
-		"Backup ID: " + r.BackupID,
-		"Restore ID: " + r.RestoreID,
-		"Target file system ID: " + restoreFileSystemLabel(r.TargetFileSystemID, r.TargetDisplayName),
-		"Status: " + r.Status,
-	}
-	if r.Phase != "" {
-		lines = append(lines, "Phase: "+r.Phase)
-	}
-	lines = append(lines, "Created: "+formatTime(r.CreatedAt), "Updated: "+formatTime(r.UpdatedAt))
-	if r.CompletedAt != nil {
-		lines = append(lines, "Completed: "+formatTime(*r.CompletedAt))
-	}
-	if r.CreatedBy != "" {
-		lines = append(lines, "Created by: "+r.CreatedBy)
-	}
-	if r.LastError != "" {
-		lines = append(lines, "Last error: "+r.LastError)
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (r RestoreFileSystemBackupResult) Human() string {
-	lines := []string{r.FileSystemRestore.Human()}
-	lines = append(lines, fmt.Sprintf("Target credentials stored: %t", r.TargetCredentialsStored))
-	if r.TargetFSToken != "" {
-		lines = append(lines, "Target FS token: "+r.TargetFSToken)
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (r ListFileSystemRestoresResult) Human() string {
-	if len(r.Restores) == 0 {
-		return fmt.Sprintf("Backup %s of file system %s has no restores.", r.BackupID, r.FileSystemID)
-	}
-	var out strings.Builder
-	writer := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(writer, "RESTORE_ID\tSTATUS\tSOURCE\tTARGET\tCREATED\tCOMPLETED")
-	for _, restore := range r.Restores {
-		completed := "-"
-		if restore.CompletedAt != nil {
-			completed = formatTime(*restore.CompletedAt)
-		}
-		_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\n", restore.RestoreID, restore.Status,
-			restoreFileSystemLabel(restore.FileSystemID, restore.SourceDisplayName),
-			restoreFileSystemLabel(restore.TargetFileSystemID, restore.TargetDisplayName),
-			formatTime(restore.CreatedAt), completed)
-	}
-	_ = writer.Flush()
-	_, _ = fmt.Fprintf(&out, "Shown %d restore(s) of backup %s.", len(r.Restores), r.BackupID)
-	return out.String()
-}
-
-func (r DeleteFileSystemBackupResult) Human() string {
-	return strings.Join([]string{
-		"File system ID: " + r.FileSystemID,
-		"Backup ID: " + r.BackupID,
-		"Status: " + r.Status,
-	}, "\n")
-}
-
-func (r BackupSetting) Human() string {
-	return strings.Join([]string{
-		"File system ID: " + r.FileSystemID,
-		fmt.Sprintf("Retention days: %d", r.Retention.Days),
-	}, "\n")
-}
-
-// formatTime renders a timestamp in UTC at second precision. Backup and restore
-// rows carry sub-second values, but a text table reads better without them; JSON
-// keeps the full value.
-func formatTime(value time.Time) string {
-	if value.IsZero() {
-		return "-"
-	}
-	return value.UTC().Format(time.RFC3339)
 }

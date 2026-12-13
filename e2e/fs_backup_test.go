@@ -104,8 +104,8 @@ func (a *fakeBackupAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.settingDays = body.Retention.Days
 			writeJSON(http.StatusOK, a.settingResponse())
 		case http.MethodDelete:
-			a.settingDays = 0
-			w.WriteHeader(http.StatusNoContent)
+			// The server dropped the clear path; the fake must not keep it alive.
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
 		default:
 			http.NotFound(w, r)
 		}

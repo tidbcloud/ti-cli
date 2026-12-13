@@ -243,19 +243,19 @@ of the CLI.
   the control plane there may not serve backups).
 - A server conflict keeps the server's sentence and becomes
   `fs.backup_conflict` with exit code 1 (for example "backup is snapshotting and
-  cannot be deleted", or the restore target-is-not-empty guard).
+  cannot be deleted").
 - A failed wait becomes `fs.operation_wait_timeout` /
   `fs.operation_wait_canceled`, and a failed job becomes `fs.backup_failed` /
   `fs.restore_failed`. All four carry the last observed record as their
   structured result. A restore that created its target keeps
   `target_file_system_id` in that record.
+- A failed poll while the job keeps running is `fs.backup_wait_failed` /
+  `fs.restore_wait_failed`; the message names the created ID and the
+  `describe` command, and the structured result is the created (or last
+  observed) record.
 - A create response without the created file system's one-time token is
   `fs.restore_token_missing`: the restore was accepted, so the message names the
   file system and the restore to inspect.
-- A failed wait becomes `fs.operation_wait_timeout` /
-  `fs.operation_wait_canceled`, and a failed job becomes `fs.restore_failed`.
-  Both carry the last observed record, including the created target.
-
 ### Authentication and security
 
 - The commands use only the profile's TiDB Cloud public/private key pair sent as
@@ -293,7 +293,7 @@ backup `DELETE` answers `204` with no body.
 ### `internal/api/fs`
 
 `admin_backup.go` holds the wire types (`AdminBackup`, `AdminRestore`,
-`AdminBackupSetting`, `AdminBackupRetention`) and the ten client methods. Every
+`AdminBackupSetting`, `AdminBackupRetention`) and the nine client methods. Every
 method sends only the TiDB Cloud credential headers, reuses the shared client's
 retry and redirect policy, and normalizes empty item slices so JSON output never
 renders `null`. `adminPathSegment` validates every path segment before it is
@@ -302,8 +302,9 @@ used.
 ### `internal/fs`
 
 `backup.go` holds the options and results, flag-independent validation, the
-backup/restore/setting flows, the wait loops, the error mapping, the text
-renderers, and the dry-run plans. It reuses `adminTenantClient` for credentials,
+backup/restore/setting flows, the wait loops, and the error mapping.
+`backup_render.go` holds the text renderers and `backup_dryrun.go` the dry-run
+plans. It reuses `adminTenantClient` for credentials,
 region resolution, retries and permission context, and
 `storeCreatedFileSystemCredentials` for the token the restore response returns.
 It never provisions a tenant itself and never talks to the file system's data
@@ -311,7 +312,7 @@ plane.
 
 ### `internal/cli`
 
-`commands.go` registers the ten commands through `newControlPlaneCommand`, with
+`fs_backup.go` registers the nine commands through `newControlPlaneCommand`, with
 one static `authz.Permission` each and a dry-run handler on every mutating
 command. Flag parsing lives in `fs*Options` helpers next to the commands.
 
@@ -319,12 +320,11 @@ command. Flag parsing lives in `fs*Options` helpers next to the commands.
 
 New permissions: `fs.backup.read`, `fs.backup.create`, `fs.backup.delete`,
 `fs.restore.read`, `fs.restore.create`, `fs.backup_setting.read`,
-`fs.backup_setting.update`, `fs.backup_setting.delete`, each mapped to its
-command path.
+`fs.backup_setting.update`, each mapped to its command path.
 
 ## Documentation
 
-`README.md` gains a "Backup and restore" workflow section and the ten commands
+`README.md` gains a "Backup and restore" workflow section and the nine commands
 in its reference block. `AGENTS.md` adds the commands to the implemented
 inventory and records the product rules: the `--wait` budget, the restore target
 forms and the retained-target failure, per-file-system retention, and the
@@ -334,7 +334,7 @@ delete confirmation. This spec is the requirement record.
 
 ### API client tests (`internal/api/fs/admin_backup_test.go`)
 
-- One round trip through all ten methods pins paths, query parameters, bodies,
+- One round trip through all nine methods pins paths, query parameters, bodies,
   credential headers, absent tenant Bearer auth, `204` handling, optional
   timestamps, and cursor decoding.
 - Invalid IDs (empty, whitespace, dot segments, separators, control characters)

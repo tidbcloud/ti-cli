@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -592,6 +593,21 @@ func TestLiveFSBackupRestore(t *testing.T) {
 	setting.wantExitCode(0)
 	setting.wantStdoutContains(`"file_system_id": "` + selected.FSTenantID + `"`)
 	setting.wantStdoutContains(`"retention":`)
+	var originalSetting struct {
+		Retention struct {
+			Days int `json:"days"`
+		} `json:"retention"`
+	}
+	if err := json.Unmarshal([]byte(setting.stdout), &originalSetting); err == nil && originalSetting.Retention.Days > 0 {
+		days := originalSetting.Retention.Days
+		t.Cleanup(func() {
+			restored := runTI(t, bin, "--profile", profileName, "fs", "update-file-system-backup-setting",
+				"--file-system-id", selected.FSTenantID, "--retention-days", strconv.Itoa(days))
+			if restored.exitCode != 0 {
+				restored.fail("restore retention window %d after the run", days)
+			}
+		})
+	}
 
 	updated := runTI(t, bin, "--profile", profileName, "fs", "update-file-system-backup-setting", "--file-system-id", selected.FSTenantID, "--retention-days", "14")
 	updated.wantExitCode(0)
@@ -634,6 +650,38 @@ func TestLiveFSBackupRestore(t *testing.T) {
 	restored := runTI(t, bin, "--profile", profileName, "fs", "restore-file-system-backup",
 		"--file-system-id", selected.FSTenantID, "--backup-id", backup.BackupID,
 		"--display-name", displayName, "--wait")
+	var restoreResult struct {
+		RestoreID          string `json:"restore_id"`
+		TargetFileSystemID string `json:"target_file_system_id"`
+		Status             string `json:"status"`
+	}
+	// The restore creates a file system even when the wait fails, so register its
+	// cleanup from the printed record before asserting success: a leaked target
+	// consumes the free slots the next run needs.
+	_ = json.Unmarshal([]byte(restored.stdout), &restoreResult)
+	if restoreResult.TargetFileSystemID != "" {
+		targetID := restoreResult.TargetFileSystemID
+		t.Cleanup(func() {
+			deleted := runTI(t, bin, "--profile", profileName, "fs", "delete-file-system",
+				"--file-system-id", targetID, "--confirm-file-system-name", displayName)
+			if deleted.exitCode != 0 {
+				deleted.fail("delete live restore target %s after the run", targetID)
+				return
+			}
+			deadline := time.Now().Add(5 * time.Minute)
+			for {
+				probe := runTI(t, bin, "--profile", profileName, "fs", "describe-file-system", "--file-system-id", targetID)
+				if probe.exitCode != 0 {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Logf("restore target %s is still visible after deletion; it may finish asynchronously", targetID)
+					return
+				}
+				time.Sleep(2 * time.Second)
+			}
+		})
+	}
 	if restored.exitCode != 0 && isLiveFSQuotaError(restored.stderr) {
 		t.Skipf("live backup restore requires one free Filesystem slot: %s", strings.TrimSpace(restored.stderr))
 	}
@@ -643,34 +691,9 @@ func TestLiveFSBackupRestore(t *testing.T) {
 	restored.wantStdoutContains(`"target_display_name": "` + displayName + `"`)
 	restored.wantStdoutContains(`"status": "ready"`)
 	restored.wantStdoutNotContains(`"target_fs_token"`)
-	var restoreResult struct {
-		RestoreID          string `json:"restore_id"`
-		TargetFileSystemID string `json:"target_file_system_id"`
-		Status             string `json:"status"`
-	}
 	if err := json.Unmarshal([]byte(restored.stdout), &restoreResult); err != nil || restoreResult.RestoreID == "" || restoreResult.TargetFileSystemID == "" || restoreResult.Status != "ready" {
 		t.Fatalf("decode live restore: %v\n%s", err, restored.stdout)
 	}
-	t.Cleanup(func() {
-		deleted := runTI(t, bin, "--profile", profileName, "fs", "delete-file-system",
-			"--file-system-id", restoreResult.TargetFileSystemID, "--confirm-file-system-name", displayName)
-		if deleted.exitCode != 0 {
-			deleted.fail("delete live restore target %s after the run", restoreResult.TargetFileSystemID)
-			return
-		}
-		deadline := time.Now().Add(5 * time.Minute)
-		for {
-			probe := runTI(t, bin, "--profile", profileName, "fs", "describe-file-system", "--file-system-id", restoreResult.TargetFileSystemID)
-			if probe.exitCode != 0 {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Logf("restore target %s is still visible after deletion; it may finish asynchronously", restoreResult.TargetFileSystemID)
-				return
-			}
-			time.Sleep(2 * time.Second)
-		}
-	})
 
 	target := runTI(t, bin, "--profile", profileName, "fs", "describe-file-system", "--file-system-id", restoreResult.TargetFileSystemID)
 	target.wantExitCode(0)

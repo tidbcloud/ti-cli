@@ -594,6 +594,9 @@ func TestRestoreFileSystemBackupFailedJobKeepsTheTargetItCreated(t *testing.T) {
 	if !strings.Contains(apperr.MessageFor(err), "restore target is not empty") {
 		t.Fatalf("message = %q", apperr.MessageFor(err))
 	}
+	if !strings.Contains(apperr.MessageFor(err), "delete-file-system --file-system-id tenant-new --confirm-file-system-name restored-workspace") {
+		t.Fatalf("message = %q, want the kept-target cleanup command", apperr.MessageFor(err))
+	}
 	partial := err.(interface{ StructuredResult() any }).StructuredResult().(RestoreFileSystemBackupResult)
 	if partial.TargetFileSystemID != "tenant-new" || partial.TargetDisplayName != "restored-workspace" || partial.Status != "failed" {
 		t.Fatalf("partial result = %#v", partial)
@@ -936,5 +939,162 @@ func TestBackupErrorMappingNamesTheMissingResource(t *testing.T) {
 	}
 	if got := mapBackupError(fmt.Errorf("transport reset"), "tenant-1", "bk_1", ""); got == nil || got.Error() != "transport reset" {
 		t.Fatalf("non-API error = %v", got)
+	}
+}
+
+// TestCreateFileSystemBackupPollFailureKeepsTheCreatedJob pins the first poll
+// failure: the created archive keeps running, so the command must report its ID
+// and the inspection command, never a zero record that invites a second backup.
+func TestCreateFileSystemBackupPollFailureKeepsTheCreatedJob(t *testing.T) {
+	polls := 0
+	service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/tenants/tenant-1/backups":
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+				"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "pending",
+				"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1":
+			polls++
+			http.Error(w, `{"error":"transient"}`, http.StatusInternalServerError)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+		}
+	})
+	result, err := service.CreateFileSystemBackup(context.Background(), CreateFileSystemBackupOptions{
+		Profile: profile, FileSystemID: "tenant-1", Wait: true,
+	})
+	if err == nil {
+		t.Fatal("a poll failure reported success")
+	}
+	if got := apperr.CodeFor(err); got != "fs.backup_wait_failed" {
+		t.Fatalf("code = %q, want fs.backup_wait_failed", got)
+	}
+	for _, want := range []string{"bk_1", "tenant-1", "the job keeps running", "describe-file-system-backup"} {
+		if !strings.Contains(apperr.MessageFor(err), want) {
+			t.Fatalf("message = %q, want %q", apperr.MessageFor(err), want)
+		}
+	}
+	if result.BackupID != "bk_1" || result.FileSystemID != "tenant-1" {
+		t.Fatalf("result = %#v, want the created backup", result)
+	}
+	if polls == 0 {
+		t.Fatal("the first poll was not attempted")
+	}
+}
+
+// TestCreateFileSystemBackupLaterPollFailureKeepsTheLastRecord pins a failure
+// after a successful poll: the last observed state is what the caller sees.
+func TestCreateFileSystemBackupLaterPollFailureKeepsTheLastRecord(t *testing.T) {
+	polls := 0
+	service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/tenants/tenant-1/backups":
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+				"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "pending",
+				"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1":
+			polls++
+			if polls == 1 {
+				writeAdminJSON(t, w, http.StatusOK, map[string]any{
+					"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "snapshotting", "phase": "snapshot",
+					"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:01:00Z",
+				})
+				return
+			}
+			http.Error(w, `{"error":"transient"}`, http.StatusInternalServerError)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+		}
+	})
+	result, err := service.CreateFileSystemBackup(context.Background(), CreateFileSystemBackupOptions{
+		Profile: profile, FileSystemID: "tenant-1", Wait: true,
+	})
+	if apperr.CodeFor(err) != "fs.backup_wait_failed" {
+		t.Fatalf("error = %v, want fs.backup_wait_failed", err)
+	}
+	if result.BackupID != "bk_1" || result.Status != "snapshotting" || result.Phase != "snapshot" {
+		t.Fatalf("result = %#v, want the last observed row", result)
+	}
+}
+
+// TestRestoreFileSystemBackupPollFailureKeepsTheCreatedJob pins the same contract
+// for the resource-creating command: a poll failure must not lose the restore ID
+// or the target, because retrying would create a second file system.
+func TestRestoreFileSystemBackupPollFailureKeepsTheCreatedJob(t *testing.T) {
+	service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1":
+			writeAdminJSON(t, w, http.StatusOK, readyBackup())
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs":
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+				"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending",
+				"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+				"source": map[string]any{"tenant_id": "tenant-1"},
+				"target": map[string]any{"tenant_id": "tenant-2", "api_key": "owner-token"},
+			})
+		default:
+			http.Error(w, `{"error":"transient"}`, http.StatusInternalServerError)
+		}
+	})
+	result, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+		Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true,
+	})
+	if err == nil {
+		t.Fatal("a poll failure reported success")
+	}
+	if got := apperr.CodeFor(err); got != "fs.restore_wait_failed" {
+		t.Fatalf("code = %q, want fs.restore_wait_failed", got)
+	}
+	for _, want := range []string{"rs_1", "the job keeps running", "describe-file-system-restore-job"} {
+		if !strings.Contains(apperr.MessageFor(err), want) {
+			t.Fatalf("message = %q, want %q", apperr.MessageFor(err), want)
+		}
+	}
+	if result.RestoreID != "rs_1" || result.TargetFileSystemID != "tenant-2" || !result.TargetCredentialsStored {
+		t.Fatalf("result = %#v, want the created restore and target", result)
+	}
+}
+
+// TestRestoreFileSystemBackupLaterPollFailureKeepsTheLastRecord is the restore
+// side of the later-poll case: the last observed job state survives the error.
+func TestRestoreFileSystemBackupLaterPollFailureKeepsTheLastRecord(t *testing.T) {
+	polls := 0
+	service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1":
+			writeAdminJSON(t, w, http.StatusOK, readyBackup())
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs":
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+				"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending",
+				"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+				"source": map[string]any{"tenant_id": "tenant-1"},
+				"target": map[string]any{"tenant_id": "tenant-2", "api_key": "owner-token"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/admin/tenants/tenant-1/backups/bk_1/restore-jobs/rs_1":
+			polls++
+			if polls == 1 {
+				writeAdminJSON(t, w, http.StatusOK, map[string]any{
+					"restore_id": "rs_1", "backup_id": "bk_1", "status": "copying_objects", "phase": "objects",
+					"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:01:00Z",
+					"source": map[string]any{"tenant_id": "tenant-1"},
+					"target": map[string]any{"tenant_id": "tenant-2"},
+				})
+				return
+			}
+			http.Error(w, `{"error":"transient"}`, http.StatusInternalServerError)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+		}
+	})
+	result, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+		Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true,
+	})
+	if apperr.CodeFor(err) != "fs.restore_wait_failed" {
+		t.Fatalf("error = %v, want fs.restore_wait_failed", err)
+	}
+	if result.RestoreID != "rs_1" || result.Status != "copying_objects" || result.Phase != "objects" || result.TargetFileSystemID != "tenant-2" {
+		t.Fatalf("result = %#v, want the last observed row with the created target", result)
 	}
 }
