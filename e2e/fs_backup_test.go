@@ -531,8 +531,7 @@ func TestFSBackupWaitPollFailureThroughBinary(t *testing.T) {
 	failed.wantExitCode(1)
 	failed.wantStdoutContains(`"backup_id": "bk_1"`)
 	failed.wantStdoutContains(`"status": "pending"`)
-	failed.wantStderrContains("the job keeps running")
-	failed.wantStderrContains("describe-file-system-backup")
+	failed.wantStderrContains("the job keeps running; inspect it with ti fs describe-file-system-backup --file-system-id tenant-src --backup-id bk_1")
 
 	admin.mu.Lock()
 	defer admin.mu.Unlock()

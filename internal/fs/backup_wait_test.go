@@ -785,3 +785,368 @@ func TestRestorePollTransportAndRateLimitAreWaitFailed(t *testing.T) {
 		})
 	}
 }
+
+// failureShape is one scripted failure of a single request. status 0 closes the
+// connection without answering.
+type failureShape struct {
+	name     string
+	status   int
+	body     string
+	request  string
+	location string
+}
+
+func (f failureShape) serve(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	if f.status == 0 {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+		return
+	}
+	if f.request != "" {
+		w.Header().Set("X-Request-Id", f.request)
+	}
+	if f.location != "" {
+		w.Header().Set("Location", f.location)
+	}
+	http.Error(w, f.body, f.status)
+}
+
+func writeAcceptedRestore(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+		"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending",
+		"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+		"source": map[string]any{"tenant_id": "tenant-1"},
+		"target": map[string]any{"tenant_id": "tenant-2", "api_key": "owner-token"},
+	})
+}
+
+// TestCreateFailureAdviceMatchesTheOutcome pins the create path: the advice
+// appears when the request may have been accepted (no answer, an unreadable
+// 2xx, a 5xx) and never after a definitive answer.
+func TestCreateFailureAdviceMatchesTheOutcome(t *testing.T) {
+	const advice = "; the request may have been accepted, so run ti fs list-file-system-restore-jobs --file-system-id tenant-1 --backup-id bk_1 before retrying"
+	cases := []struct {
+		shape    failureShape
+		wantCode string
+		wantExit int
+		advice   bool
+	}{
+		{failureShape{"no answer", 0, "", "", ""}, "api.network_error", 1, true},
+		{failureShape{"unreadable 2xx", http.StatusAccepted, `{"restore_id":`, "", ""}, "api.decode_response", 1, true},
+		{failureShape{"5xx with request ID", http.StatusBadGateway, `{"error":"upstream busy"}`, "req-1", ""}, "api.remote_error", 1, true},
+		{failureShape{"refused redirect", http.StatusTemporaryRedirect, ``, "", "http://other.example.invalid/x"}, "api.redirect_refused", 1, false},
+		{failureShape{"400", http.StatusBadRequest, `{"error":"bad flag"}`, "", ""}, "api.invalid_request", 2, false},
+		{failureShape{"401", http.StatusUnauthorized, `{"error":"bad key"}`, "", ""}, "auth.invalid_credentials", 3, false},
+		{failureShape{"403", http.StatusForbidden, `{"error":"denied"}`, "", ""}, "authz.permission_denied", 4, false},
+		{failureShape{"404", http.StatusNotFound, `{"error":"nope"}`, "", ""}, "fs.backup_not_found", 1, false},
+		{failureShape{"409", http.StatusConflict, `{"error":"already running"}`, "", ""}, "fs.backup_conflict", 1, false},
+		{failureShape{"429", http.StatusTooManyRequests, `{"error":"slow down"}`, "", ""}, "api.rate_limited", 1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.shape.name, func(t *testing.T) {
+			service, profile, log := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
+					writeAdminJSON(t, w, http.StatusOK, readyBackup())
+				case r.Method == http.MethodPost:
+					tc.shape.serve(t, w)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+				}
+			})
+			_, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true})
+			if apperr.CodeFor(err) != tc.wantCode || apperr.ExitCodeFor(err) != tc.wantExit {
+				t.Fatalf("code = %q exit = %d, want %q / %d: %v", apperr.CodeFor(err), apperr.ExitCodeFor(err), tc.wantCode, tc.wantExit, err)
+			}
+			if got := strings.Contains(apperr.MessageFor(err), advice); got != tc.advice {
+				t.Fatalf("advice present = %v, want %v: %q", got, tc.advice, apperr.MessageFor(err))
+			}
+			if tc.shape.request != "" && !strings.Contains(apperr.MessageFor(err), "(request ID: req-1)") {
+				t.Fatalf("the request ID was dropped: %q", apperr.MessageFor(err))
+			}
+			if len(log.list()) != 2 {
+				t.Fatalf("requests = %v, want the archive read and the create", log.list())
+			}
+		})
+	}
+}
+
+// TestPollFailureClassificationIsSharedByBothWaits pins the poll path for
+// backup and restore with one table: a definitive 4xx keeps its own code, and
+// everything else is fs.*_wait_failed with a fixed cause sentence.
+func TestPollFailureClassificationIsSharedByBothWaits(t *testing.T) {
+	cases := []struct {
+		shape   failureShape
+		mapped  string // the code a definitive answer keeps; empty means fs.*_wait_failed
+		restore string // the restore side's mapped code when it differs
+		cause   string // the sentence between "could not be polled: " and "; the job keeps running"
+	}{
+		{failureShape{"no answer", 0, "", "", ""}, "", "", "the connection failed before the server answered"},
+		{failureShape{"429 with a message", http.StatusTooManyRequests, `{"error":"slow down"}`, "", ""}, "", "", "the service is rate limiting requests"},
+		{failureShape{"429 without a body", http.StatusTooManyRequests, ``, "", ""}, "", "", "the service is rate limiting requests"},
+		{failureShape{"unreadable 2xx", http.StatusOK, `{"backup_id":`, "", ""}, "", "", "API response was not valid JSON"},
+		{failureShape{"5xx with request ID", http.StatusServiceUnavailable, `{"error":"transient"}`, "req-1", ""}, "", "", "transient (request ID: req-1)"},
+		{failureShape{"refused redirect", http.StatusTemporaryRedirect, ``, "", "http://other.example.invalid/x"}, "", "", "refused a redirect from"},
+		{failureShape{"400", http.StatusBadRequest, `{"error":"bad read"}`, "", ""}, "api.invalid_request", "", ""},
+		{failureShape{"401", http.StatusUnauthorized, `{"error":"bad key"}`, "", ""}, "auth.invalid_credentials", "", ""},
+		{failureShape{"403", http.StatusForbidden, `{"error":"denied"}`, "", ""}, "authz.permission_denied", "", ""},
+		{failureShape{"404", http.StatusNotFound, `{"error":"gone"}`, "", ""}, "fs.backup_not_found", "fs.restore_not_found", ""},
+		{failureShape{"409", http.StatusConflict, `{"error":"conflict"}`, "", ""}, "fs.backup_conflict", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.shape.name, func(t *testing.T) {
+			check := func(site, waitFailed string, err error, mapped string) {
+				t.Helper()
+				want := mapped
+				if want == "" {
+					want = waitFailed
+				}
+				if apperr.CodeFor(err) != want {
+					t.Fatalf("%s: code = %q, want %q: %v", site, apperr.CodeFor(err), want, err)
+				}
+				message := apperr.MessageFor(err)
+				if mapped == "" {
+					if !strings.Contains(message, "could not be polled: "+tc.cause) || !strings.Contains(message, "; the job keeps running; inspect it with ti fs describe-file-system-") {
+						t.Fatalf("%s: message = %q, want the cause %q and the inspection command", site, message, tc.cause)
+					}
+				} else if strings.Contains(message, "keeps running") {
+					t.Fatalf("%s: a definitive answer must not claim the job keeps running: %q", site, message)
+				}
+				record, ok := err.(interface{ StructuredResult() any })
+				if !ok {
+					t.Fatalf("%s: the error carries no record: %T %v", site, err, err)
+				}
+				switch value := record.StructuredResult().(type) {
+				case FileSystemBackup:
+					if value.BackupID != "bk_1" {
+						t.Fatalf("%s: record = %#v", site, value)
+					}
+				case RestoreFileSystemBackupResult:
+					if value.RestoreID != "rs_1" || value.TargetFileSystemID != "tenant-2" {
+						t.Fatalf("%s: record = %#v", site, value)
+					}
+				}
+			}
+
+			service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+						"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "pending",
+						"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+					})
+					return
+				}
+				tc.shape.serve(t, w)
+			})
+			_, err := service.CreateFileSystemBackup(context.Background(), CreateFileSystemBackupOptions{Profile: profile, FileSystemID: "tenant-1", Wait: true})
+			check("backup", "fs.backup_wait_failed", err, tc.mapped)
+
+			service, profile, _ = backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
+					writeAdminJSON(t, w, http.StatusOK, readyBackup())
+				case r.Method == http.MethodPost:
+					writeAcceptedRestore(t, w)
+				default:
+					tc.shape.serve(t, w)
+				}
+			})
+			_, err = service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true})
+			restoreMapped := tc.mapped
+			if tc.restore != "" {
+				restoreMapped = tc.restore
+			}
+			check("restore", "fs.restore_wait_failed", err, restoreMapped)
+		})
+	}
+}
+
+// TestWaitCanceledKeepsTheRecordAndNamesNoBudget pins what a user sees after
+// Ctrl+C, on both waits.
+func TestWaitCanceledKeepsTheRecordAndNamesNoBudget(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var served atomic.Int32
+	service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "pending", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"})
+			return
+		}
+		writeAdminJSON(t, w, http.StatusOK, map[string]any{"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "snapshotting", "phase": "snapshot", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"})
+		if served.Add(1) == 1 {
+			go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+		}
+	})
+	_, err := service.CreateFileSystemBackup(ctx, CreateFileSystemBackupOptions{Profile: profile, FileSystemID: "tenant-1", Wait: true})
+	if apperr.CodeFor(err) != "fs.operation_wait_canceled" || apperr.ExitCodeFor(err) != 1 {
+		t.Fatalf("backup: code = %q exit = %d: %v", apperr.CodeFor(err), apperr.ExitCodeFor(err), err)
+	}
+	if message := apperr.MessageFor(err); !strings.Contains(message, "waiting was canceled and the job keeps running") ||
+		!strings.Contains(message, "inspect it with ti fs describe-file-system-backup --file-system-id tenant-1 --backup-id bk_1") ||
+		strings.Contains(message, "within") {
+		t.Fatalf("backup: message = %q", message)
+	}
+	record, ok := err.(interface{ StructuredResult() any })
+	if !ok || record.StructuredResult().(FileSystemBackup).Status != "snapshotting" {
+		t.Fatalf("backup: record = %#v", err)
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	served.Store(0)
+	service, profile, _ = backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
+			writeAdminJSON(t, w, http.StatusOK, readyBackup())
+		case r.Method == http.MethodPost:
+			writeAcceptedRestore(t, w)
+		default:
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{
+				"restore_id": "rs_1", "backup_id": "bk_1", "status": "copying_objects",
+				"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+				"source": map[string]any{"tenant_id": "tenant-1"},
+				"target": map[string]any{"tenant_id": "tenant-2"},
+			})
+			if served.Add(1) == 1 {
+				go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+			}
+		}
+	})
+	_, err = service.RestoreFileSystemBackup(ctx, RestoreFileSystemBackupOptions{Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true})
+	if apperr.CodeFor(err) != "fs.operation_wait_canceled" || apperr.ExitCodeFor(err) != 1 {
+		t.Fatalf("restore: code = %q exit = %d: %v", apperr.CodeFor(err), apperr.ExitCodeFor(err), err)
+	}
+	if message := apperr.MessageFor(err); !strings.Contains(message, "waiting was canceled and the job keeps running; inspect it with ti fs describe-file-system-restore-job --file-system-id tenant-1 --backup-id bk_1 --restore-id rs_1") || strings.Contains(message, "within") {
+		t.Fatalf("restore: message = %q", message)
+	}
+	record, ok = err.(interface{ StructuredResult() any })
+	if !ok {
+		t.Fatalf("restore: record missing: %v", err)
+	}
+	if r := record.StructuredResult().(RestoreFileSystemBackupResult); r.RestoreID != "rs_1" || r.TargetFileSystemID != "tenant-2" {
+		t.Fatalf("restore: record = %#v", r)
+	}
+}
+
+// TestWaitJobStatesAreTerminal pins the states that must end a wait promptly
+// instead of running to the timeout.
+func TestWaitJobStatesAreTerminal(t *testing.T) {
+	t.Run("restore rolled back on first read", func(t *testing.T) {
+		service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
+				writeAdminJSON(t, w, http.StatusOK, readyBackup())
+			case r.Method == http.MethodPost:
+				writeAcceptedRestore(t, w)
+			default:
+				writeAdminJSON(t, w, http.StatusOK, map[string]any{
+					"restore_id": "rs_1", "backup_id": "bk_1", "status": "rolled_back", "last_error": "manifest mismatch",
+					"created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:10:00Z",
+					"source": map[string]any{"tenant_id": "tenant-1"},
+					"target": map[string]any{"tenant_id": "tenant-2", "display_name": "restored-workspace"},
+				})
+			}
+		})
+		service.BackupWaitTimeout = 200 * time.Millisecond
+		result, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+			Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true,
+		})
+		if got := apperr.CodeFor(err); got != "fs.restore_failed" {
+			t.Fatalf("code = %q, want fs.restore_failed", got)
+		}
+		if result.TargetFileSystemID != "tenant-2" || result.Status != "rolled_back" {
+			t.Fatalf("result = %#v", result)
+		}
+		if !strings.Contains(apperr.MessageFor(err), "delete-file-system --file-system-id tenant-2 --confirm-file-system-name restored-workspace") {
+			t.Fatalf("message = %q", apperr.MessageFor(err))
+		}
+	})
+
+	t.Run("materialized archive ends the backup wait", func(t *testing.T) {
+		service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				writeAdminJSON(t, w, http.StatusAccepted, map[string]any{
+					"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "pending",
+					"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+				})
+				return
+			}
+			writeAdminJSON(t, w, http.StatusOK, map[string]any{
+				"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "materialized",
+				"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:05:00Z",
+			})
+		})
+		service.BackupWaitTimeout = 200 * time.Millisecond
+		if result, err := service.CreateFileSystemBackup(context.Background(), CreateFileSystemBackupOptions{
+			Profile: profile, FileSystemID: "tenant-1", Wait: true,
+		}); err != nil || result.Status != "materialized" {
+			t.Fatalf("result = %#v, err = %v", result, err)
+		}
+	})
+
+	t.Run("materialized archive is restorable without a wait", func(t *testing.T) {
+		service, profile, log := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				backup := readyBackup()
+				backup["status"] = "materialized"
+				writeAdminJSON(t, w, http.StatusOK, backup)
+				return
+			}
+			writeAcceptedRestore(t, w)
+		})
+		if _, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+			Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(log.list()); got != 2 {
+			t.Fatalf("requests = %v, want the archive read and the create", log.list())
+		}
+	})
+
+	t.Run("archive failed inside a restore carries no backup record", func(t *testing.T) {
+		reads := 0
+		service, profile, log := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
+				reads++
+				if reads == 1 {
+					writeAdminJSON(t, w, http.StatusOK, map[string]any{
+						"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "snapshotting",
+						"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+					})
+					return
+				}
+				writeAdminJSON(t, w, http.StatusOK, map[string]any{
+					"backup_id": "bk_1", "tenant_id": "tenant-1", "status": "failed", "last_error": "snapshot lost its window",
+					"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:05:00Z",
+				})
+			case r.Method == http.MethodPost:
+				t.Errorf("a restore was queued for a failed archive")
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+			}
+		})
+		_, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+			Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true,
+		})
+		if got := apperr.CodeFor(err); got != "fs.backup_failed" {
+			t.Fatalf("code = %q, want fs.backup_failed", got)
+		}
+		if !strings.Contains(apperr.MessageFor(err), "snapshot lost its window") {
+			t.Fatalf("message = %q", apperr.MessageFor(err))
+		}
+		if _, ok := err.(interface{ StructuredResult() any }); ok {
+			t.Fatalf("nested archive failure must not render a backup record: %v", err)
+		}
+		if len(log.list()) != 2 {
+			t.Fatalf("requests = %v, want only the two archive reads", log.list())
+		}
+	})
+}

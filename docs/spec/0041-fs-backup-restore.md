@@ -4,8 +4,9 @@
 
 Implementation and coverage are complete in this repository:
 `internal/api/fs/admin_backup_test.go`, `internal/fs/backup_test.go`,
-`TestFSBackupRestoreThroughBinary` (black-box) and `TestLiveFSBackupRestore`
-(registered in `make live-e2e-fs`). `make test`, `make e2e`, `go vet ./...` and
+`internal/fs/backup_wait_test.go`, `TestFSBackupRestoreThroughBinary` and
+`TestFSBackupWaitPollFailureThroughBinary` (black-box), and
+`TestLiveFSBackupRestore` (registered in `make live-e2e-fs`). `make test`, `make e2e`, `go vet ./...` and
 the cross-platform vet pass.
 
 Live verification of the current contract is **pending**: it requires a
@@ -307,7 +308,9 @@ used.
 
 `backup.go` holds the options and results, flag-independent validation, the
 backup/restore/setting flows, and the mappers. `backup_wait.go` holds the wait
-loops, their error classification and the partial-result wrapper;
+loops, the shared error mapping (`mapBackupError`), the create-retry advice
+(`withCreateRetryAdvice`/`outcomeUnknown`), the poll classification and the
+partial-result wrapper;
 `backup_render.go` holds the text renderers and `backup_dryrun.go` the dry-run
 plans. It reuses `adminTenantClient` for credentials and region resolution and
 `adminClientAtEndpoint` to build the read/poll clients from the endpoint the
@@ -372,7 +375,9 @@ delete gate and deletion, restore whose response names the created target
 (asserting the CLI made no tenant-create request and stored the token, proven by
 `describe-file-system`), the non-restorable archive guard, the setting
 default/set, usage errors with zero requests, read-only `--dry-run`
-rejection, and all four dry-run plans.
+rejection, all four dry-run plans, and a failed `create-file-system-backup
+--wait` that keeps the pending record and the inspection command without queuing
+a second archive.
 
 ### Live E2E
 
