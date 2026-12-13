@@ -980,6 +980,15 @@ func newFSCommand(info version.Info) *cobra.Command {
 		newFSGenerateFileSystemScopedTokenCommand(info),
 		newFSListFileSystemTokensCommand(info),
 		newFSListFileSystemEventsCommand(info),
+		newFSCreateFileSystemBackupCommand(info),
+		newFSListFileSystemBackupsCommand(info),
+		newFSDescribeFileSystemBackupCommand(info),
+		newFSDeleteFileSystemBackupCommand(info),
+		newFSRestoreFileSystemBackupCommand(info),
+		newFSListFileSystemRestoresCommand(info),
+		newFSDescribeFileSystemRestoreCommand(info),
+		newFSDescribeFileSystemBackupSettingCommand(info),
+		newFSUpdateFileSystemBackupSettingCommand(info),
 		newFSEnableFileSystemTokenCommand(info),
 		newFSDisableFileSystemTokenCommand(info),
 		newFSDeleteFileSystemTokenCommand(info),
@@ -1015,6 +1024,9 @@ func newFSCommand(info version.Info) *cobra.Command {
 		"describe-file-system-extract-configuration", "update-file-system-extract-configuration",
 		"describe-file-system-embedding-configuration", "update-file-system-embedding-configuration",
 		"list-file-system-events",
+		"create-file-system-backup", "list-file-system-backups", "describe-file-system-backup", "delete-file-system-backup",
+		"restore-file-system-backup", "list-file-system-restore-jobs", "describe-file-system-restore-job",
+		"describe-file-system-backup-setting", "update-file-system-backup-setting",
 	}, tokenCommands...)
 	addFSSelectorFlags(commands, selectorExclusions...)
 	addFSAuthFlags(commands,
@@ -1038,6 +1050,15 @@ func newFSCommand(info version.Info) *cobra.Command {
 		"describe-file-system-embedding-configuration",
 		"update-file-system-embedding-configuration",
 		"list-file-system-events",
+		"create-file-system-backup",
+		"list-file-system-backups",
+		"describe-file-system-backup",
+		"delete-file-system-backup",
+		"restore-file-system-backup",
+		"list-file-system-restore-jobs",
+		"describe-file-system-restore-job",
+		"describe-file-system-backup-setting",
+		"update-file-system-backup-setting",
 	)
 	cmd.AddCommand(commands...)
 	return cmd
