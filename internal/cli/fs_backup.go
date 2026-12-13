@@ -322,8 +322,8 @@ func fsListFileSystemBackupsOptions(ctx commandContext) (tifs.ListFileSystemBack
 	if err != nil {
 		return tifs.ListFileSystemBackupsOptions{}, err
 	}
-	if limit < 0 || limit > tifs.MaxBackupListLimit || (limit == 0 && ctx.FlagChanged("limit")) {
-		return tifs.ListFileSystemBackupsOptions{}, apperr.New("fs.backup_limit_invalid", "usage", 2, fmt.Sprintf("--limit must be between 1 and %d; omit it for the server default of %d", tifs.MaxBackupListLimit, tifs.DefaultBackupListLimit))
+	if err := tifs.ValidateBackupListLimit(int(limit), ctx.FlagChanged("limit")); err != nil {
+		return tifs.ListFileSystemBackupsOptions{}, err
 	}
 	beforeRaw, err := ctx.StringFlag("before")
 	if err != nil {
@@ -365,8 +365,9 @@ func fsDeleteFileSystemBackupOptions(ctx commandContext) (tifs.DeleteFileSystemB
 	if err != nil {
 		return tifs.DeleteFileSystemBackupOptions{}, err
 	}
-	// The service owns the confirmation rule (empty and mismatch share one code
-	// and one sentence), so parsing only passes the raw value through.
+	if err := tifs.ValidateDeleteBackupConfirmation(confirm, opts.BackupID); err != nil {
+		return tifs.DeleteFileSystemBackupOptions{}, err
+	}
 	return tifs.DeleteFileSystemBackupOptions{FileSystemID: opts.FileSystemID, BackupID: opts.BackupID, ConfirmBackupID: confirm}, nil
 }
 
@@ -441,7 +442,8 @@ func fsUpdateFileSystemBackupSettingOptions(ctx commandContext) (tifs.UpdateFile
 	if err != nil {
 		return tifs.UpdateFileSystemBackupSettingOptions{}, err
 	}
-	// The service validates the range before it builds a request, so the bound
-	// lives in one place.
+	if err := tifs.ValidateBackupRetentionDays(int(retentionDays)); err != nil {
+		return tifs.UpdateFileSystemBackupSettingOptions{}, err
+	}
 	return tifs.UpdateFileSystemBackupSettingOptions{FileSystemID: fileSystemID, RetentionDays: int(retentionDays)}, nil
 }

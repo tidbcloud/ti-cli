@@ -213,7 +213,8 @@ func (s Service) CreateFileSystemBackup(ctx context.Context, opts CreateFileSyst
 	}
 	created, err := client.CreateAdminBackup(ctx, creds, fileSystemID)
 	if err != nil {
-		return FileSystemBackup{}, mapBackupError(err, fileSystemID, "", "")
+		return FileSystemBackup{}, withCreateRetryAdvice(mapBackupError(err, fileSystemID, "", ""),
+			fmt.Sprintf("ti fs list-file-system-backups --file-system-id %s", fileSystemID))
 	}
 	backup := mapAdminBackup(fileSystemID, created)
 	if !opts.Wait {
@@ -225,7 +226,13 @@ func (s Service) CreateFileSystemBackup(ctx context.Context, opts CreateFileSyst
 	case backupStatusFailed:
 		return backup, backupFailedError(backup)
 	default:
-		waited, waitErr := s.waitForBackupReady(ctx, client, creds, fileSystemID, backup.BackupID, backup)
+		// Poll with the read permission: a key that may create but not read must
+		// hear about the missing read action, not the create one.
+		readClient, readCreds, _, readErr := s.backupClient(ctx, opts.Profile, authz.FSBackupRead, "read backup status")
+		if readErr != nil {
+			return backup, withPartialResult(readErr, backup)
+		}
+		waited, waitErr := s.waitForBackupReady(ctx, readClient, readCreds, fileSystemID, backup.BackupID, backup)
 		if waitErr != nil {
 			return waited, withPartialResult(waitErr, waited)
 		}
@@ -240,8 +247,8 @@ func (s Service) ListFileSystemBackups(ctx context.Context, opts ListFileSystemB
 	if err != nil {
 		return ListFileSystemBackupsResult{}, err
 	}
-	if opts.Limit < 0 || opts.Limit > MaxBackupListLimit {
-		return ListFileSystemBackupsResult{}, apperr.New("fs.backup_limit_invalid", "usage", 2, fmt.Sprintf("--limit must be between 1 and %d; omit it for the server default of %d", MaxBackupListLimit, DefaultBackupListLimit))
+	if err := ValidateBackupListLimit(opts.Limit, false); err != nil {
+		return ListFileSystemBackupsResult{}, err
 	}
 	client, creds, _, err := s.backupClient(ctx, opts.Profile, authz.FSBackupRead, "list file system backups")
 	if err != nil {
@@ -328,7 +335,11 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if err != nil {
 		return result, err
 	}
-	backup, err := client.GetAdminBackup(ctx, creds, fileSystemID, backupID)
+	readClient, readCreds, _, readErr := s.backupClient(ctx, opts.Profile, authz.FSBackupRead, "read backup status")
+	if readErr != nil {
+		return result, readErr
+	}
+	backup, err := readClient.GetAdminBackup(ctx, readCreds, fileSystemID, backupID)
 	if err != nil {
 		return result, mapBackupError(err, fileSystemID, backupID, "")
 	}
@@ -336,7 +347,7 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 		if !opts.Wait {
 			return result, apperr.New("fs.backup_not_restorable", "runtime", 1, fmt.Sprintf("backup %q of file system %q is %s and cannot be restored; create it again with --wait, or inspect it with ti fs describe-file-system-backup --file-system-id %s --backup-id %s", backupID, fileSystemID, backup.Status, fileSystemID, backupID))
 		}
-		if _, waitErr := s.waitForBackupReady(ctx, client, creds, fileSystemID, backupID, FileSystemBackup{FileSystemID: fileSystemID, BackupID: backupID}); waitErr != nil {
+		if _, waitErr := s.waitForBackupReady(ctx, readClient, readCreds, fileSystemID, backupID, FileSystemBackup{FileSystemID: fileSystemID, BackupID: backupID}); waitErr != nil {
 			return result, withoutStructuredResult(waitErr)
 		}
 	}
@@ -346,7 +357,8 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	}
 	created, err := client.CreateAdminRestore(ctx, creds, fileSystemID, backupID, request)
 	if err != nil {
-		return result, mapBackupError(err, fileSystemID, backupID, "")
+		return result, withCreateRetryAdvice(mapBackupError(err, fileSystemID, backupID, ""),
+			fmt.Sprintf("ti fs list-file-system-restore-jobs --file-system-id %s --backup-id %s", fileSystemID, backupID))
 	}
 	if created.Target.TenantID == "" {
 		return result, apiContractError("restore response did not include a target tenant_id", nil)
@@ -354,7 +366,13 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if strings.TrimSpace(created.Target.APIKey) == "" {
 		result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
 		result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
-		return result, apperr.New("fs.restore_token_missing", "api", 1, fmt.Sprintf("restore %q of backup %q was accepted, but the response did not include the created file system's one-time owner token; inspect the restore with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s and generate a token for the returned file system %s with ti fs generate-file-system-token --file-system-id %s", created.RestoreID, backupID, fileSystemID, backupID, created.RestoreID, created.Target.TenantID, created.Target.TenantID))
+		return result, &partialResultError{
+			code:     "fs.restore_token_missing",
+			category: "api",
+			exitCode: 1,
+			message:  fmt.Sprintf("restore %q of backup %q was accepted, but the response did not include the created file system's one-time owner token; inspect the restore with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s and generate a token for the returned file system %s with ti fs generate-file-system-token --file-system-id %s --token-name owner --no-expiration --store-locally", created.RestoreID, backupID, fileSystemID, backupID, created.RestoreID, created.Target.TenantID, created.Target.TenantID),
+			result:   result,
+		}
 	}
 	result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
 	result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
@@ -371,7 +389,11 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	case restoreStatusFailed, restoreStatusRolledBack:
 		return result, restoreFailedError(result)
 	default:
-		waited, waitErr := s.waitForRestoreReady(ctx, client, creds, fileSystemID, backupID, result.RestoreID, result)
+		restoreClient, restoreCreds, _, readErr := s.backupClient(ctx, opts.Profile, authz.FSRestoreRead, "read restore status")
+		if readErr != nil {
+			return result, withPartialResult(readErr, result)
+		}
+		waited, waitErr := s.waitForRestoreReady(ctx, restoreClient, restoreCreds, fileSystemID, backupID, result.RestoreID, result)
 		if waitErr != nil {
 			return waited, withPartialResult(waitErr, waited)
 		}
@@ -450,7 +472,7 @@ func (s Service) UpdateFileSystemBackupSetting(ctx context.Context, opts UpdateF
 	if err != nil {
 		return BackupSetting{}, err
 	}
-	if err := validateBackupRetentionDays(opts.RetentionDays); err != nil {
+	if err := ValidateBackupRetentionDays(opts.RetentionDays); err != nil {
 		return BackupSetting{}, err
 	}
 	client, creds, _, err := s.backupClient(ctx, opts.Profile, authz.FSBackupSettingUpdate, "update a file system backup setting")
@@ -561,12 +583,8 @@ func (s Service) deleteBackupInputs(opts DeleteFileSystemBackupOptions) (string,
 	if err != nil {
 		return "", "", err
 	}
-	confirm := strings.TrimSpace(opts.ConfirmBackupID)
-	if confirm == "" {
-		return "", "", apperr.New("fs.missing_backup_confirmation", "usage", 2, "--confirm-backup-id is required for delete-file-system-backup; the value must repeat the backup ID exactly, because a deleted archive has no recovery period")
-	}
-	if confirm != backupID {
-		return "", "", apperr.New("fs.backup_confirmation_mismatch", "usage", 2, fmt.Sprintf("--confirm-backup-id %q does not match --backup-id %q; confirm the exact backup ID reported by ti fs list-file-system-backups", confirm, backupID))
+	if err := ValidateDeleteBackupConfirmation(opts.ConfirmBackupID, backupID); err != nil {
+		return "", "", err
 	}
 	return fileSystemID, backupID, nil
 }
@@ -620,9 +638,34 @@ func backupResourceID(raw, flag, kind, command string) (string, error) {
 	return id, nil
 }
 
-func validateBackupRetentionDays(days int) error {
+// ValidateBackupRetentionDays owns the server's accepted window. The CLI calls
+// it before loading a profile, and the service calls it again before building a
+// request.
+func ValidateBackupRetentionDays(days int) error {
 	if days < MinBackupRetentionDays || days > MaxBackupRetentionDays {
 		return apperr.New("fs.backup_retention_invalid", "usage", 2, fmt.Sprintf("--retention-days must be between %d and %d", MinBackupRetentionDays, MaxBackupRetentionDays))
+	}
+	return nil
+}
+
+// ValidateBackupListLimit bounds one page. explicit distinguishes an omitted
+// --limit (0 means the server default) from an explicit 0.
+func ValidateBackupListLimit(limit int, explicit bool) error {
+	if limit < 0 || limit > MaxBackupListLimit || (limit == 0 && explicit) {
+		return apperr.New("fs.backup_limit_invalid", "usage", 2, fmt.Sprintf("--limit must be between 1 and %d; omit it for the server default of %d", MaxBackupListLimit, DefaultBackupListLimit))
+	}
+	return nil
+}
+
+// ValidateDeleteBackupConfirmation owns both the empty and the mismatch case,
+// so the command reports the same code and sentence before it loads a profile.
+func ValidateDeleteBackupConfirmation(confirm, backupID string) error {
+	confirm = strings.TrimSpace(confirm)
+	if confirm == "" {
+		return apperr.New("fs.missing_backup_confirmation", "usage", 2, "--confirm-backup-id is required for delete-file-system-backup; the value must repeat the backup ID exactly, because a deleted archive has no recovery period")
+	}
+	if confirm != backupID {
+		return apperr.New("fs.backup_confirmation_mismatch", "usage", 2, fmt.Sprintf("--confirm-backup-id %q does not match --backup-id %q; confirm the exact backup ID reported by ti fs list-file-system-backups", confirm, backupID))
 	}
 	return nil
 }
@@ -732,18 +775,20 @@ func withoutStructuredResult(err error) error {
 // sentence and the inspection command.
 func classifyPollFailure(err, mapped error, waitFailed func(detail string) error) error {
 	var apiErr *api.Error
-	if !errors.As(err, &apiErr) {
-		return waitFailed(apperr.MessageFor(mapped))
-	}
-	switch apiErr.StatusCode {
-	case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden,
-		http.StatusBadRequest, http.StatusConflict:
+	if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
+		apiErr.StatusCode != http.StatusTooManyRequests {
+		// A definitive 4xx answer is the server's own verdict; 429 is pacing, and
+		// everything else (transport, 5xx, an undecodable 2xx) means the job state
+		// is unknown and the job keeps running.
 		return mapped
 	}
-	if apiErr.StatusCode >= http.StatusInternalServerError {
-		return waitFailed(apperr.MessageFor(mapped))
+	detail := apperr.MessageFor(mapped)
+	if apiErr != nil && apiErr.StatusCode == 0 {
+		// "check network connectivity and try again" is wrong in the middle of
+		// "the job keeps running": the command must not invite a second create.
+		detail = "the connection failed before the server answered"
 	}
-	return mapped
+	return waitFailed(detail)
 }
 
 // backupPollFailedError reports a transport/5xx poll failure while the job keeps
@@ -762,11 +807,21 @@ func restorePollFailedError(err error, detail, fileSystemID, backupID, restoreID
 }
 
 func backupWaitContextError(parent, waitCtx context.Context, backupID, fileSystemID string, timeout time.Duration) error {
-	return waitContextError(parent, waitCtx, fmt.Sprintf("backup %q of file system %q did not finish within %s; it may still be running; inspect it with ti fs describe-file-system-backup --file-system-id %s --backup-id %s", backupID, fileSystemID, timeout, fileSystemID, backupID))
+	inspect := fmt.Sprintf("inspect it with ti fs describe-file-system-backup --file-system-id %s --backup-id %s", fileSystemID, backupID)
+	if parent.Err() != nil {
+		return apperr.Wrap("fs.operation_wait_canceled", "runtime", 1,
+			fmt.Sprintf("backup %q of file system %q was still running; waiting was canceled and the job keeps running; %s", backupID, fileSystemID, inspect), parent.Err())
+	}
+	return waitContextError(parent, waitCtx, fmt.Sprintf("backup %q of file system %q did not finish within %s; it may still be running; %s", backupID, fileSystemID, timeout, inspect))
 }
 
 func restoreWaitContextError(parent, waitCtx context.Context, fileSystemID, backupID, restoreID string, timeout time.Duration) error {
-	return waitContextError(parent, waitCtx, fmt.Sprintf("restore %q of backup %q in file system %q did not finish within %s; it may still be running; inspect it with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s", restoreID, backupID, fileSystemID, timeout, fileSystemID, backupID, restoreID))
+	inspect := fmt.Sprintf("inspect it with ti fs describe-file-system-restore-job --file-system-id %s --backup-id %s --restore-id %s", fileSystemID, backupID, restoreID)
+	if parent.Err() != nil {
+		return apperr.Wrap("fs.operation_wait_canceled", "runtime", 1,
+			fmt.Sprintf("restore %q of backup %q in file system %q was still running; waiting was canceled and the job keeps running; %s", restoreID, backupID, fileSystemID, inspect), parent.Err())
+	}
+	return waitContextError(parent, waitCtx, fmt.Sprintf("restore %q of backup %q in file system %q did not finish within %s; it may still be running; %s", restoreID, backupID, fileSystemID, timeout, inspect))
 }
 
 func (s Service) backupWaitTimeout() time.Duration {
@@ -811,6 +866,18 @@ func mapBackupError(err error, fileSystemID, backupID, restoreID string) error {
 		return apperr.New(apiErr.Code, apiErr.Category, apiErr.ExitCode, fmt.Sprintf("%s (request ID: %s)", apiErr.Message, apiErr.RequestID))
 	}
 	return err
+}
+
+// withCreateRetryAdvice appends the inspection command when a create request may
+// have reached the server even though the client saw a failure. Without it a
+// restore retry would create a second file system.
+func withCreateRetryAdvice(err error, listCommand string) error {
+	var apiErr *api.Error
+	if !errors.As(err, &apiErr) || (apiErr.StatusCode != 0 && apiErr.StatusCode < http.StatusInternalServerError) {
+		return err
+	}
+	return apperr.Wrap(apperr.CodeFor(err), apperr.CategoryFor(err), apperr.ExitCodeFor(err),
+		apperr.MessageFor(err)+"; the request may have been accepted, so run "+listCommand+" before retrying", err)
 }
 
 func messageOrDefault(message, fallback string) string {

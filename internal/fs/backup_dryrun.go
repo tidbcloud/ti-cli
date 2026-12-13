@@ -118,7 +118,7 @@ func (s Service) DryRunUpdateFileSystemBackupSetting(ctx context.Context, comman
 	if err != nil {
 		return dryrun.Result{}, err
 	}
-	if err := validateBackupRetentionDays(opts.RetentionDays); err != nil {
+	if err := ValidateBackupRetentionDays(opts.RetentionDays); err != nil {
 		return dryrun.Result{}, err
 	}
 	_, _, endpoint, err := s.backupClient(ctx, opts.Profile, authz.FSBackupSettingUpdate, "update a file system backup setting")
