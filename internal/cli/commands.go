@@ -1205,6 +1205,8 @@ func newFSListFileSystemEventsCommand(info version.Info) *cobra.Command {
 	cmd.Flags().String("status", "", "Outcome filter: started, succeeded, failed, cancelled or skipped.")
 	cmd.Flags().String("author", "", "Exact recorded author, for example user@example.com.")
 	cmd.Flags().String("author-contains", "", "Case-insensitive substring of the recorded author.")
+	cmd.Flags().String("start-time", "", "Include events at or after this RFC3339 time (inclusive).")
+	cmd.Flags().String("end-time", "", "Include events at or before this RFC3339 time (inclusive).")
 	cmd.Flags().Int32("limit", 0, "Page size (maximum 200). Default: the server's 50.")
 	cmd.Flags().Int64("before-id", 0, "Read the page older than this event ID.")
 	cmd.Flags().Bool("all", false, "Follow next_before_id and return the whole matching log.")
@@ -1259,6 +1261,41 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 	if ctx.FlagChanged("author-contains") && authorContains == "" {
 		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--author-contains must not be empty")
 	}
+	startTimeRaw, err := ctx.StringFlag("start-time")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	startTimeRaw = strings.TrimSpace(startTimeRaw)
+	if ctx.FlagChanged("start-time") && startTimeRaw == "" {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--start-time must not be empty")
+	}
+	var startTime *time.Time
+	if startTimeRaw != "" {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, startTimeRaw)
+		if parseErr != nil {
+			return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--start-time must be an RFC3339 timestamp, such as 2026-01-02T03:04:05Z")
+		}
+		startTime = &parsed
+	}
+	endTimeRaw, err := ctx.StringFlag("end-time")
+	if err != nil {
+		return tifs.ListEventsOptions{}, err
+	}
+	endTimeRaw = strings.TrimSpace(endTimeRaw)
+	if ctx.FlagChanged("end-time") && endTimeRaw == "" {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--end-time must not be empty")
+	}
+	var endTime *time.Time
+	if endTimeRaw != "" {
+		parsed, parseErr := time.Parse(time.RFC3339Nano, endTimeRaw)
+		if parseErr != nil {
+			return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--end-time must be an RFC3339 timestamp, such as 2026-01-02T03:04:05Z")
+		}
+		endTime = &parsed
+	}
+	if startTime != nil && endTime != nil && startTime.After(*endTime) {
+		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--start-time must not be after --end-time")
+	}
 	limit, err := ctx.Int32Flag("limit")
 	if err != nil {
 		return tifs.ListEventsOptions{}, err
@@ -1284,6 +1321,8 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 		Status:         status,
 		Author:         author,
 		AuthorContains: authorContains,
+		StartTime:      startTime,
+		EndTime:        endTime,
 		Limit:          int(limit),
 		BeforeID:       uint64(beforeID),
 		All:            all,

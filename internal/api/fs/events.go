@@ -22,6 +22,11 @@ type ListEventsOptions struct {
 	Author string
 	// AuthorContains is a case-insensitive substring of the recorded author.
 	AuthorContains string
+	// StartTime and EndTime bound created_at inclusively. Nil means no bound on
+	// that side. The client sends the UTC RFC3339 spelling, so a time carrying a
+	// +08:00 location selects the same rows as its UTC form.
+	StartTime *time.Time
+	EndTime   *time.Time
 	// Limit is the page size; zero keeps the server default.
 	Limit int
 	// BeforeID is the exclusive cursor; zero reads the newest page.
@@ -77,6 +82,12 @@ func (c *Client) ListEvents(ctx context.Context, creds TiDBCloudCredentials, opt
 	}
 	if contains := strings.TrimSpace(opts.AuthorContains); contains != "" {
 		query.Set("author_contains", contains)
+	}
+	if opts.StartTime != nil {
+		query.Set("start_time", opts.StartTime.UTC().Format(time.RFC3339Nano))
+	}
+	if opts.EndTime != nil {
+		query.Set("end_time", opts.EndTime.UTC().Format(time.RFC3339Nano))
 	}
 	if opts.Limit > 0 {
 		query.Set("limit", strconv.Itoa(opts.Limit))

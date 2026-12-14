@@ -2936,6 +2936,8 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 		"--type", "EventGenerateFilesystemToken,EventRevokeFilesystemToken",
 		"--status", "succeeded",
 		"--author", "user@example.com",
+		"--start-time", "2026-01-01T08:00:00+08:00",
+		"--end-time", "2026-01-02T00:00:00Z",
 		"--limit", "2",
 		"--before-id", "45")
 	events.wantExitCode(0)
@@ -2951,6 +2953,8 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 		"type=EventRevokeFilesystemToken",
 		"status=succeeded",
 		"author=user%40example.com",
+		"start_time=2026-01-01T00%3A00%3A00Z",
+		"end_time=2026-01-02T00%3A00%3A00Z",
 		"limit=2",
 		"before_id=45",
 	} {
@@ -2987,6 +2991,21 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 		"--file-system-id", "tenant-events", "--author-contains", "   ")
 	emptyAuthorContains.wantExitCode(2)
 	emptyAuthorContains.wantStderrContains("--author-contains must not be empty")
+
+	invalidStartTime := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--start-time", "yesterday")
+	invalidStartTime.wantExitCode(2)
+	invalidStartTime.wantStderrContains("--start-time must be an RFC3339 timestamp")
+
+	emptyEndTime := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--end-time", " ")
+	emptyEndTime.wantExitCode(2)
+	emptyEndTime.wantStderrContains("--end-time must not be empty")
+
+	reversedWindow := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--start-time", "2026-01-02T00:00:00Z", "--end-time", "2026-01-01T00:00:00Z")
+	reversedWindow.wantExitCode(2)
+	reversedWindow.wantStderrContains("--start-time must not be after --end-time")
 
 	// A rotation plan names the grace window only when one is planned; an explicit
 	// zero window is immediate revocation, which is not a grace plan.

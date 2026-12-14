@@ -29,6 +29,10 @@ type ListEventsOptions struct {
 	Author string
 	// AuthorContains is a case-insensitive substring of the recorded author.
 	AuthorContains string
+	// StartTime and EndTime bound created_at inclusively; nil means no bound on
+	// that side.
+	StartTime *time.Time
+	EndTime   *time.Time
 	// Limit is the page size; zero keeps the server default.
 	Limit int
 	// BeforeID is the exclusive cursor; zero reads the newest page.
@@ -76,6 +80,8 @@ func (s Service) ListEvents(ctx context.Context, opts ListEventsOptions) (ListEv
 			Status:         opts.Status,
 			Author:         opts.Author,
 			AuthorContains: opts.AuthorContains,
+			StartTime:      opts.StartTime,
+			EndTime:        opts.EndTime,
 			Limit:          opts.Limit,
 			BeforeID:       cursor,
 		})
