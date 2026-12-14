@@ -4,7 +4,7 @@ go 1.26.5
 
 require (
 	github.com/go-sql-driver/mysql v1.10.0
-	github.com/hanwen/go-fuse/v2 v2.9.0
+	github.com/hanwen/go-fuse/v2 v2.12.1
 	github.com/icholy/digest v1.1.0
 	github.com/jmespath/go-jmespath v0.4.0
 	github.com/pelletier/go-toml/v2 v2.4.2
