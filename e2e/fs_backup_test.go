@@ -468,6 +468,7 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 		{[]string{"fs", "restore-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--display-name", "x"}, "--display-name must be 4-64"},
 		{[]string{"fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src"}, "--retention-days must be between 1 and 180"},
 		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--before", "yesterday"}, "--before must be an RFC3339 timestamp"},
+		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--before", "2026-01-01T00:00:00+24:00"}, "--before must be an RFC3339 timestamp"},
 		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--limit", "101"}, "--limit must be between 1 and 100"},
 		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--limit", "0"}, "--limit must be between 1 and 100"},
 	} {

@@ -486,6 +486,34 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 	events := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID, "--limit", "5")
 	events.wantExitCode(0)
 	events.wantStdoutContains(`"events"`)
+	var unboundedEvents struct {
+		Events []json.RawMessage `json:"events"`
+		Total  int64             `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(events.stdout), &unboundedEvents); err != nil {
+		t.Fatalf("decode unbounded event log: %v\n%s", err, events.stdout)
+	}
+	if unboundedEvents.Total == 0 || len(unboundedEvents.Events) == 0 {
+		t.Fatalf("unbounded event log is empty; cannot prove the bounded read filters: %s", events.stdout)
+	}
+	// A window before the test file system existed must be empty. A server that
+	// ignores start_time/end_time returns the unbounded log with HTTP 200, which
+	// is indistinguishable from an honored filter without this check.
+	boundedEvents := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events",
+		"--file-system-id", selected.FSTenantID,
+		"--start-time", "2000-01-01T00:00:00Z",
+		"--end-time", "2000-01-02T00:00:00Z")
+	boundedEvents.wantExitCode(0)
+	var bounded struct {
+		Events []json.RawMessage `json:"events"`
+		Total  int64             `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(boundedEvents.stdout), &bounded); err != nil {
+		t.Fatalf("decode bounded event log: %v\n%s", err, boundedEvents.stdout)
+	}
+	if bounded.Total != 0 || len(bounded.Events) != 0 {
+		t.Fatalf("bounded 2000 window returned events; server ignored start_time/end_time: %s", boundedEvents.stdout)
+	}
 	eventTypes := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID, "--type", "EventGenerateFilesystemToken", "--status", "succeeded", "--query", "events[].type", "--output", "text")
 	eventTypes.wantExitCode(0)
 

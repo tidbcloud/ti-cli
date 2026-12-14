@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -1262,37 +1261,13 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 	if ctx.FlagChanged("author-contains") && authorContains == "" {
 		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--author-contains must not be empty")
 	}
-	startTimeRaw, err := ctx.StringFlag("start-time")
+	startTime, err := fsEventTimeFlag(ctx, "start-time")
 	if err != nil {
 		return tifs.ListEventsOptions{}, err
 	}
-	startTimeRaw = strings.TrimSpace(startTimeRaw)
-	if ctx.FlagChanged("start-time") && startTimeRaw == "" {
-		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--start-time must not be empty")
-	}
-	var startTime *time.Time
-	if startTimeRaw != "" {
-		parsed, ok := parseFSEventTimeFlag(startTimeRaw)
-		if !ok {
-			return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--start-time must be an RFC3339 timestamp, such as 2026-01-02T03:04:05Z")
-		}
-		startTime = &parsed
-	}
-	endTimeRaw, err := ctx.StringFlag("end-time")
+	endTime, err := fsEventTimeFlag(ctx, "end-time")
 	if err != nil {
 		return tifs.ListEventsOptions{}, err
-	}
-	endTimeRaw = strings.TrimSpace(endTimeRaw)
-	if ctx.FlagChanged("end-time") && endTimeRaw == "" {
-		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--end-time must not be empty")
-	}
-	var endTime *time.Time
-	if endTimeRaw != "" {
-		parsed, ok := parseFSEventTimeFlag(endTimeRaw)
-		if !ok {
-			return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--end-time must be an RFC3339 timestamp, such as 2026-01-02T03:04:05Z")
-		}
-		endTime = &parsed
 	}
 	if startTime != nil && endTime != nil && startTime.After(*endTime) {
 		return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--start-time must not be after --end-time")
@@ -1330,27 +1305,26 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 	}, nil
 }
 
-// parseFSEventTimeFlag parses an RFC3339 event-log bound. time.Parse accepts
-// numeric offsets RFC3339 forbids (hour > 23 or minute > 59), which would
-// silently shift the window once the client converts it to UTC; reject them here
-// so the CLI only forwards a well-formed instant.
-func parseFSEventTimeFlag(raw string) (time.Time, bool) {
-	t, err := time.Parse(time.RFC3339Nano, raw)
+// fsEventTimeFlag reads one optional RFC3339 event-log bound. An explicitly
+// empty flag is refused rather than treated as absent so a script cannot widen
+// the query by accident.
+func fsEventTimeFlag(ctx commandContext, name string) (*time.Time, error) {
+	raw, err := ctx.StringFlag(name)
 	if err != nil {
-		return time.Time{}, false
+		return nil, err
 	}
-	if !strings.HasSuffix(raw, "Z") {
-		sign := strings.LastIndexAny(raw, "+-")
-		if sign < 0 || sign+6 != len(raw) {
-			return time.Time{}, false
-		}
-		hours, errHours := strconv.Atoi(raw[sign+1 : sign+3])
-		minutes, errMinutes := strconv.Atoi(raw[sign+4 : sign+6])
-		if errHours != nil || errMinutes != nil || hours > 23 || minutes > 59 {
-			return time.Time{}, false
-		}
+	raw = strings.TrimSpace(raw)
+	if ctx.FlagChanged(name) && raw == "" {
+		return nil, apperr.New("fs.event_filter_invalid", "usage", 2, "--"+name+" must not be empty")
 	}
-	return t, true
+	if raw == "" {
+		return nil, nil
+	}
+	parsed, ok := parseRFC3339Flag(raw)
+	if !ok {
+		return nil, apperr.New("fs.event_filter_invalid", "usage", 2, "--"+name+" must be an RFC3339 timestamp, such as 2026-01-02T03:04:05Z")
+	}
+	return &parsed, nil
 }
 
 func fsEventStatusKnown(status string) bool {
