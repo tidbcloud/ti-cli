@@ -73,10 +73,11 @@ to read it.
   a window exists. `--dry-run` reports a `rotation_grace` check when a window is
   planned.
 - `list-file-system-events` forwards `--type` (repeatable or comma-joined),
-  `--status`, `--author`, `--author-contains`, `--limit` (0..200) and
-  `--before-id`, and `--all` walks the cursor. `--status` is validated locally;
-  `--type` is passed through so a newer server can record a type this release does
-  not know.
+  `--status`, `--author`, `--author-contains`, `--start-time` / `--end-time`
+  (inclusive RFC3339 bounds on `created_at`), `--limit` (0..200) and
+  `--before-id`, and `--all` walks the cursor. `--status` and the time bounds
+  are validated locally (including a start after end); `--type` is passed
+  through so a newer server can record a type this release does not know.
 
 ### Where the change log is read
 
@@ -114,8 +115,12 @@ parameters and renders the result on the shared output path.
 - `TestListEventsForwardsTheFiltersAndDecodesTheLog`,
   `TestListEventsAllWalksTheCursor`, `TestListEventsRejectsANonAdvancingCursor`,
   `TestListEventsRequiresAFileSystem` and `TestListEventsEmptyLogRendersNoTable`
-  pin the query parameters, the credential headers, the cursor walk and both text
-  shapes.
+  pin the query parameters (including the time bounds), the credential headers,
+  the cursor walk and both text shapes. The binary E2E test also covers the
+  `--start-time` / `--end-time` flags and their local validation.
 - The live fs suite rotates a scoped token with `--grace` and checks the reported
   window, plans the same window with `--dry-run`, and reads the change log for the
-  test file system.
+  test file system. It also checks a bounded 2000-01-01..2000-01-02 window is
+  empty and a future start_time-only read is empty while the unbounded log on the
+  same file system is non-empty, so a server that ignores either bound fails
+  loudly.

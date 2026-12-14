@@ -331,8 +331,8 @@ func fsListFileSystemBackupsOptions(ctx commandContext) (tifs.ListFileSystemBack
 	}
 	var before time.Time
 	if trimmed := strings.TrimSpace(beforeRaw); trimmed != "" {
-		parsed, parseErr := time.Parse(time.RFC3339Nano, trimmed)
-		if parseErr != nil {
+		parsed, ok := parseRFC3339Flag(trimmed)
+		if !ok {
 			return tifs.ListFileSystemBackupsOptions{}, apperr.New("fs.backup_cursor_invalid", "usage", 2, "--before must be an RFC3339 timestamp, such as the next_before value reported by a previous page")
 		}
 		before = parsed

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tidbcloud/ti-cli/internal/apperr"
 	"github.com/tidbcloud/ti-cli/internal/config"
@@ -41,6 +42,8 @@ func TestListEventsForwardsTheFiltersAndDecodesTheLog(t *testing.T) {
 		_, _ = w.Write([]byte(drive9EventsJSON))
 	})
 
+	start := time.Date(2026, 1, 1, 8, 0, 0, 0, time.FixedZone("+08", 8*60*60))
+	end := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	result, err := service.ListEvents(context.Background(), ListEventsOptions{
 		Profile:        profile,
 		FileSystemID:   "tenant-1",
@@ -48,6 +51,8 @@ func TestListEventsForwardsTheFiltersAndDecodesTheLog(t *testing.T) {
 		Status:         "succeeded",
 		Author:         "user@example.com",
 		AuthorContains: "example",
+		StartTime:      &start,
+		EndTime:        &end,
 		Limit:          2,
 		BeforeID:       45,
 	})
@@ -57,7 +62,7 @@ func TestListEventsForwardsTheFiltersAndDecodesTheLog(t *testing.T) {
 	if gotPath != "/v1/admin/tenants/tenant-1/events" {
 		t.Fatalf("path = %q", gotPath)
 	}
-	for _, want := range []string{"type=EventGenerateFilesystemToken", "type=EventRevokeFilesystemToken", "status=succeeded", "author=user%40example.com", "author_contains=example", "limit=2", "before_id=45"} {
+	for _, want := range []string{"type=EventGenerateFilesystemToken", "type=EventRevokeFilesystemToken", "status=succeeded", "author=user%40example.com", "author_contains=example", "start_time=2026-01-01T00%3A00%3A00Z", "end_time=2026-01-02T00%3A00%3A00Z", "limit=2", "before_id=45"} {
 		if !strings.Contains(gotQuery, want) {
 			t.Fatalf("query missing %q: %s", want, gotQuery)
 		}
