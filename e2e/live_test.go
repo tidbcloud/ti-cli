@@ -424,6 +424,17 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 	if generatedResult.FileSystemID != selected.FSTenantID {
 		t.Fatalf("generated token file_system_id = %q, want %q", generatedResult.FileSystemID, selected.FSTenantID)
 	}
+	deleted := false
+	defer func() {
+		if deleted {
+			return
+		}
+		cleanup := runLiveFSSetupCommand(t, bin, "--profile", profileName, "--region", regionCode, "fs", "delete-file-system-token",
+			"--file-system-id", selected.FSTenantID, "--token-id", generatedResult.TokenID)
+		if cleanup.exitCode != 0 && !strings.Contains(strings.ToLower(cleanup.stderr), "not found") {
+			t.Logf("cleanup generated FS token failed: %s", strings.TrimSpace(cleanup.stderr))
+		}
+	}()
 	scopedRoot := fmt.Sprintf("/ti-e2e-scoped-%d", time.Now().UnixNano())
 	scopedIssue := runTIWithInput(t, bin, "", []string{"TI_FS_TOKEN=" + generatedResult.FSToken, "TI_REGION_CODE=" + regionCode},
 		"--profile", profileName, "fs", "generate-file-system-scoped-token", "--file-system-id", selected.FSTenantID,
@@ -486,43 +497,33 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 	events := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID, "--limit", "5")
 	events.wantExitCode(0)
 	events.wantStdoutContains(`"events"`)
-	type eventPage struct {
-		Events []json.RawMessage `json:"events"`
-		Total  int64             `json:"total"`
-	}
-	decodeEventPage := func(result commandResult) eventPage {
-		t.Helper()
-		var page eventPage
-		if err := json.Unmarshal([]byte(result.stdout), &page); err != nil {
-			t.Fatalf("decode event log: %v\n%s", err, result.stdout)
-		}
-		return page
-	}
-	unboundedEvents := decodeEventPage(events)
+	unboundedEvents := decodeLiveEventPage(t, events)
 	if unboundedEvents.Total == 0 || len(unboundedEvents.Events) == 0 {
 		t.Fatalf("unbounded event log is empty; cannot prove the bounded read filters: %s", events.stdout)
 	}
-	// A window before the test file system existed must be empty. A server that
-	// ignores start_time/end_time returns the unbounded log with HTTP 200, which
-	// is indistinguishable from an honored filter without this check.
-	boundedEvents := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events",
-		"--file-system-id", selected.FSTenantID,
-		"--start-time", "2000-01-01T00:00:00Z",
-		"--end-time", "2000-01-02T00:00:00Z")
-	boundedEvents.wantExitCode(0)
-	bounded := decodeEventPage(boundedEvents)
-	if bounded.Total != 0 || len(bounded.Events) != 0 {
-		t.Fatalf("bounded 2000 window returned events; server ignored start_time/end_time: %s", boundedEvents.stdout)
-	}
-	// A future start_time with no end bound proves start_time is applied on its
-	// own: a server that drops start_time still returns the unbounded log here.
-	startOnlyEvents := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events",
-		"--file-system-id", selected.FSTenantID,
-		"--start-time", "2999-01-01T00:00:00Z")
-	startOnlyEvents.wantExitCode(0)
-	startOnly := decodeEventPage(startOnlyEvents)
-	if startOnly.Total != 0 || len(startOnly.Events) != 0 {
-		t.Fatalf("future start_time returned events; server ignored start_time: %s", startOnlyEvents.stdout)
+	// A window before the test file system existed and a future start_time alone
+	// must both be empty: a server that ignores either bound returns the unbounded
+	// log with HTTP 200, which is indistinguishable from an honored filter.
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "bounded 2000 window",
+			args: []string{"--start-time", "2000-01-01T00:00:00Z", "--end-time", "2000-01-02T00:00:00Z"},
+		},
+		{
+			name: "future start only",
+			args: []string{"--start-time", "2999-01-01T00:00:00Z"},
+		},
+	} {
+		args := append([]string{"--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID}, tc.args...)
+		result := runTI(t, bin, args...)
+		result.wantExitCode(0)
+		page := decodeLiveEventPage(t, result)
+		if page.Total != 0 || len(page.Events) != 0 {
+			t.Fatalf("%s returned events; server ignored the time bound: %s", tc.name, result.stdout)
+		}
 	}
 	eventTypes := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID, "--type", "EventGenerateFilesystemToken", "--status", "succeeded", "--query", "events[].type", "--output", "text")
 	eventTypes.wantExitCode(0)
@@ -536,17 +537,6 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 	removeScoped := runTI(t, bin, "--profile", profileName, "--region", regionCode, "fs", "delete-file-system-token", "--file-system-id", selected.FSTenantID, "--token-id", scopedResult.TokenID)
 	removeScoped.wantExitCode(0)
 	scopedDeleted = true
-	deleted := false
-	defer func() {
-		if deleted {
-			return
-		}
-		cleanup := runLiveFSSetupCommand(t, bin, "--profile", profileName, "--region", regionCode, "fs", "delete-file-system-token",
-			"--file-system-id", selected.FSTenantID, "--token-id", generatedResult.TokenID)
-		if cleanup.exitCode != 0 && !strings.Contains(strings.ToLower(cleanup.stderr), "not found") {
-			t.Logf("cleanup generated FS token failed: %s", strings.TrimSpace(cleanup.stderr))
-		}
-	}()
 
 	list := runTI(t, bin, "--profile", profileName, "--region", regionCode, "fs", "list-file-system-tokens", "--file-system-id", selected.FSTenantID)
 	list.wantExitCode(0)
@@ -2367,6 +2357,20 @@ func decodeLiveCluster(t *testing.T, result commandResult) liveCluster {
 		t.Fatalf("decode cluster output: %v\n%s", err, result.stdout)
 	}
 	return cluster
+}
+
+type liveEventPage struct {
+	Events []json.RawMessage `json:"events"`
+	Total  int64             `json:"total"`
+}
+
+func decodeLiveEventPage(t *testing.T, result commandResult) liveEventPage {
+	t.Helper()
+	var page liveEventPage
+	if err := json.Unmarshal([]byte(result.stdout), &page); err != nil {
+		t.Fatalf("decode event log: %v\n%s", err, result.stdout)
+	}
+	return page
 }
 
 func decodeLiveBranch(t *testing.T, result commandResult) liveBranch {
