@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1271,8 +1272,8 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 	}
 	var startTime *time.Time
 	if startTimeRaw != "" {
-		parsed, parseErr := time.Parse(time.RFC3339Nano, startTimeRaw)
-		if parseErr != nil {
+		parsed, ok := parseFSEventTimeFlag(startTimeRaw)
+		if !ok {
 			return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--start-time must be an RFC3339 timestamp, such as 2026-01-02T03:04:05Z")
 		}
 		startTime = &parsed
@@ -1287,8 +1288,8 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 	}
 	var endTime *time.Time
 	if endTimeRaw != "" {
-		parsed, parseErr := time.Parse(time.RFC3339Nano, endTimeRaw)
-		if parseErr != nil {
+		parsed, ok := parseFSEventTimeFlag(endTimeRaw)
+		if !ok {
 			return tifs.ListEventsOptions{}, apperr.New("fs.event_filter_invalid", "usage", 2, "--end-time must be an RFC3339 timestamp, such as 2026-01-02T03:04:05Z")
 		}
 		endTime = &parsed
@@ -1327,6 +1328,29 @@ func fsListEventsOptions(ctx commandContext, profile *config.Profile) (tifs.List
 		BeforeID:       uint64(beforeID),
 		All:            all,
 	}, nil
+}
+
+// parseFSEventTimeFlag parses an RFC3339 event-log bound. time.Parse accepts
+// numeric offsets RFC3339 forbids (hour > 23 or minute > 59), which would
+// silently shift the window once the client converts it to UTC; reject them here
+// so the CLI only forwards a well-formed instant.
+func parseFSEventTimeFlag(raw string) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if !strings.HasSuffix(raw, "Z") {
+		sign := strings.LastIndexAny(raw, "+-")
+		if sign < 0 || sign+6 != len(raw) {
+			return time.Time{}, false
+		}
+		hours, errHours := strconv.Atoi(raw[sign+1 : sign+3])
+		minutes, errMinutes := strconv.Atoi(raw[sign+4 : sign+6])
+		if errHours != nil || errMinutes != nil || hours > 23 || minutes > 59 {
+			return time.Time{}, false
+		}
+	}
+	return t, true
 }
 
 func fsEventStatusKnown(status string) bool {

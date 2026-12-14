@@ -2997,6 +2997,16 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 	invalidStartTime.wantExitCode(2)
 	invalidStartTime.wantStderrContains("--start-time must be an RFC3339 timestamp")
 
+	invalidStartOffset := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--start-time", "2026-01-01T00:00:00+24:00")
+	invalidStartOffset.wantExitCode(2)
+	invalidStartOffset.wantStderrContains("--start-time must be an RFC3339 timestamp")
+
+	invalidEndOffset := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--end-time", "2026-01-01T00:00:00+00:60")
+	invalidEndOffset.wantExitCode(2)
+	invalidEndOffset.wantStderrContains("--end-time must be an RFC3339 timestamp")
+
 	emptyEndTime := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
 		"--file-system-id", "tenant-events", "--end-time", " ")
 	emptyEndTime.wantExitCode(2)
