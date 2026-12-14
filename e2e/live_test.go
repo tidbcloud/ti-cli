@@ -429,13 +429,21 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 		if deleted {
 			return
 		}
-		cleanup := runLiveFSSetupCommand(t, bin, "--profile", profileName, "--region", regionCode, "fs", "delete-file-system-token",
-			"--file-system-id", selected.FSTenantID, "--token-id", generatedResult.TokenID)
-		if cleanup.exitCode != 0 && !strings.Contains(strings.ToLower(cleanup.stderr), "not found") {
-			t.Logf("cleanup generated FS token failed: %s", strings.TrimSpace(cleanup.stderr))
-		}
+		cleanupLiveFSToken(t, bin, profileName, regionCode, selected.FSTenantID, generatedResult.TokenID, "generated FS token")
 	}()
 	scopedRoot := fmt.Sprintf("/ti-e2e-scoped-%d", time.Now().UnixNano())
+	probeDeleted := false
+	defer func() {
+		if probeDeleted {
+			return
+		}
+		cleanup := runTIWithInput(t, bin, "", []string{"TI_FS_TOKEN=" + generatedResult.FSToken, "TI_REGION_CODE=" + regionCode},
+			"--profile", profileName, "fs", "delete-file",
+			"--file-system-id", selected.FSTenantID, "--path", scopedRoot, "--recursive")
+		if cleanup.exitCode != 0 && !strings.Contains(strings.ToLower(cleanup.stderr), "not found") {
+			t.Logf("cleanup scoped probe path failed: %s", strings.TrimSpace(cleanup.stderr))
+		}
+	}()
 	scopedIssue := runTIWithInput(t, bin, "", []string{"TI_FS_TOKEN=" + generatedResult.FSToken, "TI_REGION_CODE=" + regionCode},
 		"--profile", profileName, "fs", "generate-file-system-scoped-token", "--file-system-id", selected.FSTenantID,
 		"--subject", "ti-e2e-scoped", "--ttl", "1h", "--allow", scopedRoot+":read,list,write,delete")
@@ -452,11 +460,7 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 		if scopedDeleted {
 			return
 		}
-		cleanup := runLiveFSSetupCommand(t, bin, "--profile", profileName, "--region", regionCode, "fs", "delete-file-system-token",
-			"--file-system-id", selected.FSTenantID, "--token-id", scopedResult.TokenID)
-		if cleanup.exitCode != 0 && !strings.Contains(strings.ToLower(cleanup.stderr), "not found") {
-			t.Logf("cleanup generated scoped FS token failed: %s", strings.TrimSpace(cleanup.stderr))
-		}
+		cleanupLiveFSToken(t, bin, profileName, regionCode, selected.FSTenantID, scopedResult.TokenID, "generated scoped FS token")
 	}()
 
 	scopedEnv := []string{"TI_FS_TOKEN=" + scopedResult.FSToken, "TI_REGION_CODE=" + regionCode}
@@ -501,9 +505,10 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 	if unboundedEvents.Total == 0 || len(unboundedEvents.Events) == 0 {
 		t.Fatalf("unbounded event log is empty; cannot prove the bounded read filters: %s", events.stdout)
 	}
-	// A window before the test file system existed and a future start_time alone
-	// must both be empty: a server that ignores either bound returns the unbounded
-	// log with HTTP 200, which is indistinguishable from an honored filter.
+	// Both reads must be empty. The two-bound 2000 window proves end_time is
+	// applied (a server that ignores end_time returns the unbounded log; one that
+	// ignores only start_time still answers this read with an empty page), and the
+	// start-only future window then proves start_time is applied on its own.
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -534,6 +539,7 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 
 	cleanupPath := runTIWithInput(t, bin, "", []string{"TI_FS_TOKEN=" + generatedResult.FSToken, "TI_REGION_CODE=" + regionCode}, "--profile", profileName, "fs", "delete-file", "--file-system-id", selected.FSTenantID, "--path", scopedRoot, "--recursive")
 	cleanupPath.wantExitCode(0)
+	probeDeleted = true
 	removeScoped := runTI(t, bin, "--profile", profileName, "--region", regionCode, "fs", "delete-file-system-token", "--file-system-id", selected.FSTenantID, "--token-id", scopedResult.TokenID)
 	removeScoped.wantExitCode(0)
 	scopedDeleted = true
@@ -2808,6 +2814,15 @@ func isLiveFSReadinessError(stderr string) bool {
 		strings.Contains(message, ": eof") ||
 		strings.Contains(message, "timeout") ||
 		strings.Contains(message, "unexpected eof")
+}
+
+func cleanupLiveFSToken(t *testing.T, bin, profileName, regionCode, fileSystemID, tokenID, label string) {
+	t.Helper()
+	cleanup := runLiveFSSetupCommand(t, bin, "--profile", profileName, "--region", regionCode, "fs", "delete-file-system-token",
+		"--file-system-id", fileSystemID, "--token-id", tokenID)
+	if cleanup.exitCode != 0 && !strings.Contains(strings.ToLower(cleanup.stderr), "not found") {
+		t.Logf("cleanup %s failed: %s", label, strings.TrimSpace(cleanup.stderr))
+	}
 }
 
 func runLiveFSSetupCommand(t *testing.T, bin string, args ...string) commandResult {
