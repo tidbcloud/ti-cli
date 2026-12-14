@@ -9,7 +9,8 @@ import (
 // parseRFC3339Flag parses an RFC3339 CLI time bound. time.Parse accepts numeric
 // offsets RFC3339 forbids (hour > 23 or minute > 59), which would silently
 // shift the instant once the client converts it to UTC; keep the check in one
-// place so every flag that accepts a time uses the same strict contract.
+// place so every flag that parses a timestamp locally uses the same strict
+// contract.
 func parseRFC3339Flag(raw string) (time.Time, bool) {
 	t, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil || strings.HasSuffix(raw, "Z") {

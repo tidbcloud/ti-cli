@@ -486,13 +486,19 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 	events := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID, "--limit", "5")
 	events.wantExitCode(0)
 	events.wantStdoutContains(`"events"`)
-	var unboundedEvents struct {
+	type eventPage struct {
 		Events []json.RawMessage `json:"events"`
 		Total  int64             `json:"total"`
 	}
-	if err := json.Unmarshal([]byte(events.stdout), &unboundedEvents); err != nil {
-		t.Fatalf("decode unbounded event log: %v\n%s", err, events.stdout)
+	decodeEventPage := func(result commandResult) eventPage {
+		t.Helper()
+		var page eventPage
+		if err := json.Unmarshal([]byte(result.stdout), &page); err != nil {
+			t.Fatalf("decode event log: %v\n%s", err, result.stdout)
+		}
+		return page
 	}
+	unboundedEvents := decodeEventPage(events)
 	if unboundedEvents.Total == 0 || len(unboundedEvents.Events) == 0 {
 		t.Fatalf("unbounded event log is empty; cannot prove the bounded read filters: %s", events.stdout)
 	}
@@ -504,15 +510,19 @@ func TestLiveFSFileSystemTokenLifecycle(t *testing.T) {
 		"--start-time", "2000-01-01T00:00:00Z",
 		"--end-time", "2000-01-02T00:00:00Z")
 	boundedEvents.wantExitCode(0)
-	var bounded struct {
-		Events []json.RawMessage `json:"events"`
-		Total  int64             `json:"total"`
-	}
-	if err := json.Unmarshal([]byte(boundedEvents.stdout), &bounded); err != nil {
-		t.Fatalf("decode bounded event log: %v\n%s", err, boundedEvents.stdout)
-	}
+	bounded := decodeEventPage(boundedEvents)
 	if bounded.Total != 0 || len(bounded.Events) != 0 {
 		t.Fatalf("bounded 2000 window returned events; server ignored start_time/end_time: %s", boundedEvents.stdout)
+	}
+	// A future start_time with no end bound proves start_time is applied on its
+	// own: a server that drops start_time still returns the unbounded log here.
+	startOnlyEvents := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events",
+		"--file-system-id", selected.FSTenantID,
+		"--start-time", "2999-01-01T00:00:00Z")
+	startOnlyEvents.wantExitCode(0)
+	startOnly := decodeEventPage(startOnlyEvents)
+	if startOnly.Total != 0 || len(startOnly.Events) != 0 {
+		t.Fatalf("future start_time returned events; server ignored start_time: %s", startOnlyEvents.stdout)
 	}
 	eventTypes := runTI(t, bin, "--profile", profileName, "fs", "list-file-system-events", "--file-system-id", selected.FSTenantID, "--type", "EventGenerateFilesystemToken", "--status", "succeeded", "--query", "events[].type", "--output", "text")
 	eventTypes.wantExitCode(0)

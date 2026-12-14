@@ -121,5 +121,6 @@ parameters and renders the result on the shared output path.
 - The live fs suite rotates a scoped token with `--grace` and checks the reported
   window, plans the same window with `--dry-run`, and reads the change log for the
   test file system. It also checks a bounded 2000-01-01..2000-01-02 window is
-  empty while the unbounded log on the same file system is non-empty, so a server
-  that ignores `start_time`/`end_time` fails loudly.
+  empty and a future start_time-only read is empty while the unbounded log on the
+  same file system is non-empty, so a server that ignores either bound fails
+  loudly.
