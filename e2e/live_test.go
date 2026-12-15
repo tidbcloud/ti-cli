@@ -1241,7 +1241,10 @@ func TestLiveFSDataPlaneLifecycle(t *testing.T) {
 	child.wantStdoutContains(layerID)
 	deletedChild := runTI(t, bin, "--profile", profileName, "fs", "delete-layer", "--layer-ref", childID)
 	deletedChild.wantExitCode(0)
-	deletedChild.wantStdoutContains("deleted")
+	deletedChild.wantStdoutContains(`"layer_id": "` + childID + `"`)
+	if !strings.Contains(deletedChild.stdout, `"status": "deleted"`) && !strings.Contains(deletedChild.stdout, `"status": "reaping"`) {
+		deletedChild.fail("layer deletion should report deleted or the companion's asynchronous reaping status")
+	}
 	commitLayer := runTI(t, bin, "--profile", profileName, "fs", "commit-layer", "--layer-id", layerID)
 	commitLayer.wantExitCode(0)
 	commitLayer.wantStdoutContains(`"status"`)
