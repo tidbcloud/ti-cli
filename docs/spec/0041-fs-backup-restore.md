@@ -191,7 +191,7 @@ implicit-resource-selection flag families.
 
 - `describe-file-system-backup-setting` reads the effective setting: `days`, the
   window a backup created now gets.
-- `update-file-system-backup-setting --retention-days N` accepts 1-180, refuses
+- `update-file-system-backup-setting --retention-days N` accepts 1-30, refuses
   anything else locally, and applies only to backups created after the call. It
   never rewrites the retention of existing archives. The setting is written and
   read, not deleted: a caller that wants a different window sets one.
@@ -290,7 +290,7 @@ of the CLI.
 
 The restore request body is `{"display_name": "<name>", "label": {...}}`; both
 fields are optional, and the create response adds the target's one-time
-`api_key`. The setting update body is `{"retention": {"days": <1-180>}}`. The
+`api_key`. The setting update body is `{"retention": {"days": <1-30>}}`. The
 backup `DELETE` answers `204` with no body.
 
 ## Package Design

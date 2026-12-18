@@ -468,7 +468,7 @@ Follow these rules unless `docs/priciples.md` is updated:
   `--wait` follows the job to `ready`, `failed` or `rolled_back` (up to 30
   minutes). A failed restore keeps the created file system; the error names it.
 - Backup retention belongs to the file system, never to an organization:
-  `update-file-system-backup-setting --retention-days` accepts 1-180 and applies
+  `update-file-system-backup-setting --retention-days` accepts 1-30 and applies
   only to backups created afterwards.
 - `ti fs delete-file-system-backup` requires `--confirm-backup-id` to repeat the
   backup ID exactly, checked before profile and credential loading. The server

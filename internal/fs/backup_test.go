@@ -621,7 +621,7 @@ func TestBackupSettingValidatesTheWindow(t *testing.T) {
 	service, profile, log := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("invalid window made a request: %s %s", r.Method, r.URL.RequestURI())
 	})
-	for _, days := range []int{0, -1, 181} {
+	for _, days := range []int{0, -1, 31} {
 		_, err := service.UpdateFileSystemBackupSetting(context.Background(), UpdateFileSystemBackupSettingOptions{Profile: profile, FileSystemID: "tenant-1", RetentionDays: days})
 		if got := apperr.CodeFor(err); got != "fs.backup_retention_invalid" {
 			t.Fatalf("days %d: code = %q (%v)", days, got, err)

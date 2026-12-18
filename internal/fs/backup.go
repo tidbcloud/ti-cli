@@ -23,7 +23,7 @@ const (
 	// MinBackupRetentionDays and MaxBackupRetentionDays mirror the server's
 	// accepted window; the tenant setting decides how long a new backup lives.
 	MinBackupRetentionDays = 1
-	MaxBackupRetentionDays = 180
+	MaxBackupRetentionDays = 30
 	// defaultBackupWaitTimeout bounds one --wait. Backup and restore move table
 	// rows and object bytes, so they get more time than a metadata-only create.
 	defaultBackupWaitTimeout      = 30 * time.Minute
