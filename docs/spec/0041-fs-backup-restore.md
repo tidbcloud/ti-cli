@@ -171,10 +171,13 @@ implicit-resource-selection flag families.
   failed by a startup race.
 - A failed restore never deletes the created file system: the command keeps
   naming it, and deleting it is the caller's decision.
-- A successful restore report includes the reminder: "If the original file
-  system used its own AI provider, set it again. Until then, keyword search
-  works, but semantic search does not." The restored file system has its own
-  AI provider configuration.
+- A ready restore report includes the reminder: "If the original file system
+  used its own AI provider, set it again. Until then, keyword search works, but
+  semantic search does not." The restored file system has its own AI provider
+  configuration. A still-running restore reports the conditional reminder
+  "Once the restore is ready, configure your original custom provider again.",
+  and failed or rolled-back restores omit the search-availability advice while
+  still reporting the kept target details.
 - `--wait` polls the restore every 5 seconds for up to 30 minutes until `ready`,
   `failed` or `rolled_back`. A failed or rolled-back restore is a command
   failure that still renders the restore record, including the target.

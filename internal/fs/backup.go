@@ -175,7 +175,24 @@ type ListFileSystemRestoresResult struct {
 	Restores     []FileSystemRestore `json:"restores"`
 }
 
-const restoreAIProviderNote = "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search does not."
+const (
+	restoreAIProviderNote        = "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search does not."
+	restoreAIProviderPendingNote = "Once the restore is ready, configure your original custom provider again."
+)
+
+// restoreAIProviderNoteForStatus returns the reminder appropriate to a restore
+// lifecycle state. Only a ready target has usable search; failed terminals omit
+// the advice entirely.
+func restoreAIProviderNoteForStatus(status string) string {
+	switch status {
+	case restoreStatusReady:
+		return restoreAIProviderNote
+	case restoreStatusFailed, restoreStatusRolledBack:
+		return ""
+	default:
+		return restoreAIProviderPendingNote
+	}
+}
 
 // RestoreFileSystemBackupResult reports the restore and the file system it
 // created. TargetFSToken is present only when the one-time owner token could not
@@ -373,10 +390,10 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if created.Target.TenantID == "" {
 		return result, apiContractError("restore response did not include a target tenant_id", nil)
 	}
-	result.Note = restoreAIProviderNote
 	if strings.TrimSpace(created.Target.APIKey) == "" {
 		result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
 		result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
+		result.Note = restoreAIProviderNoteForStatus(result.Status)
 		return result, &partialResultError{
 			code:     "fs.restore_token_missing",
 			category: "api",
@@ -391,6 +408,7 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if !result.TargetCredentialsStored {
 		result.TargetFSToken = created.Target.APIKey
 	}
+	result.Note = restoreAIProviderNoteForStatus(result.Status)
 	if !opts.Wait {
 		return result, nil
 	}
@@ -401,6 +419,7 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 		return result, restoreFailedError(result)
 	default:
 		waited, waitErr := s.waitForRestoreReady(ctx, restoreClient, restoreCreds, fileSystemID, backupID, result.RestoreID, result)
+		waited.Note = restoreAIProviderNoteForStatus(waited.Status)
 		if waitErr != nil {
 			return waited, withPartialResult(waitErr, waited)
 		}
