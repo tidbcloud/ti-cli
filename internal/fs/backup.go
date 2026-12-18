@@ -23,7 +23,7 @@ const (
 	// MinBackupRetentionDays and MaxBackupRetentionDays mirror the server's
 	// accepted window; the tenant setting decides how long a new backup lives.
 	MinBackupRetentionDays = 1
-	MaxBackupRetentionDays = 180
+	MaxBackupRetentionDays = 30
 	// defaultBackupWaitTimeout bounds one --wait. Backup and restore move table
 	// rows and object bytes, so they get more time than a metadata-only create.
 	defaultBackupWaitTimeout      = 30 * time.Minute
@@ -175,13 +175,34 @@ type ListFileSystemRestoresResult struct {
 	Restores     []FileSystemRestore `json:"restores"`
 }
 
+const (
+	restoreAIProviderNote        = "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search may be unavailable or return incomplete results."
+	restoreAIProviderPendingNote = "Once the restore is ready, configure your original custom provider again."
+)
+
+// restoreAIProviderNoteForStatus returns the reminder appropriate to a restore
+// lifecycle state. Only a ready target has usable search; failed terminals omit
+// the advice entirely.
+func restoreAIProviderNoteForStatus(status string) string {
+	switch status {
+	case restoreStatusReady:
+		return restoreAIProviderNote
+	case restoreStatusFailed, restoreStatusRolledBack:
+		return ""
+	default:
+		return restoreAIProviderPendingNote
+	}
+}
+
 // RestoreFileSystemBackupResult reports the restore and the file system it
 // created. TargetFSToken is present only when the one-time owner token could not
 // be stored locally: it is the only copy of a secret that cannot be read again.
+// Note carries the per-file-system AI provider reminder for a restored target.
 type RestoreFileSystemBackupResult struct {
 	FileSystemRestore
 	TargetCredentialsStored bool   `json:"target_credentials_stored"`
 	TargetFSToken           string `json:"target_fs_token,omitempty"`
+	Note                    string `json:"note,omitempty"`
 }
 
 // BackupSetting is one tenant's backup setting. Retention is a named group so a
@@ -369,9 +390,10 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if created.Target.TenantID == "" {
 		return result, apiContractError("restore response did not include a target tenant_id", nil)
 	}
+	result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
+	result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
+	result.Note = restoreAIProviderNoteForStatus(result.Status)
 	if strings.TrimSpace(created.Target.APIKey) == "" {
-		result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
-		result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
 		return result, &partialResultError{
 			code:     "fs.restore_token_missing",
 			category: "api",
@@ -380,8 +402,6 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 			result:   result,
 		}
 	}
-	result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
-	result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
 	result.TargetCredentialsStored = s.storeCreatedFileSystemCredentials(ctx, opts.Profile, homeDir, created.Target.TenantID, endpoint.RegionCode, endpoint.BaseURL, created.Target.APIKey)
 	if !result.TargetCredentialsStored {
 		result.TargetFSToken = created.Target.APIKey
@@ -396,6 +416,7 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 		return result, restoreFailedError(result)
 	default:
 		waited, waitErr := s.waitForRestoreReady(ctx, restoreClient, restoreCreds, fileSystemID, backupID, result.RestoreID, result)
+		waited.Note = restoreAIProviderNoteForStatus(waited.Status)
 		if waitErr != nil {
 			return waited, withPartialResult(waitErr, waited)
 		}

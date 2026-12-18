@@ -402,6 +402,7 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	restored.wantStdoutContains(`"target_credentials_stored": true`)
 	restored.wantStdoutContains(`"target_display_name": "ti-e2e-restored"`)
 	restored.wantStdoutContains(`"status": "ready"`)
+	restored.wantStdoutContains(`"note": "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search may be unavailable or return incomplete results."`)
 	restored.wantStdoutNotContains(`"target_fs_token"`)
 	admin.mu.Lock()
 	restoreBody, tenantPosts := admin.restoreBody, admin.tenantPosts
@@ -451,10 +452,10 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	updatedText := run("fs", "describe-file-system-backup-setting", "--file-system-id", "tenant-src", "--output", "text")
 	updatedText.wantExitCode(0)
 	updatedText.wantStdoutContains("Retention days: 21")
-	for _, invalid := range []string{"0", "181"} {
+	for _, invalid := range []string{"0", "31"} {
 		bad := run("fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src", "--retention-days", invalid)
 		bad.wantExitCode(2)
-		bad.wantStderrContains("--retention-days must be between 1 and 180")
+		bad.wantStderrContains("--retention-days must be between 1 and 30")
 	}
 
 	// Usage errors never reach the backend.
@@ -466,7 +467,7 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 		{[]string{"fs", "describe-file-system-backup", "--file-system-id", "tenant-src"}, "--backup-id is required"},
 		{[]string{"fs", "delete-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2"}, "--confirm-backup-id is required"},
 		{[]string{"fs", "restore-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--display-name", "x"}, "--display-name must be 4-64"},
-		{[]string{"fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src"}, "--retention-days must be between 1 and 180"},
+		{[]string{"fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src"}, "--retention-days must be between 1 and 30"},
 		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--before", "yesterday"}, "--before must be an RFC3339 timestamp"},
 		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--before", "2026-01-01T00:00:00+24:00"}, "--before must be an RFC3339 timestamp"},
 		{[]string{"fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--limit", "101"}, "--limit must be between 1 and 100"},

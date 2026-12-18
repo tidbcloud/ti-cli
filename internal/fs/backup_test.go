@@ -330,6 +330,9 @@ func TestRestoreFileSystemBackupCreatesTargetAndStoresToken(t *testing.T) {
 	if !result.TargetCredentialsStored || result.TargetDisplayName != "restored-workspace" || result.TargetFSToken != "" {
 		t.Fatalf("target metadata = %#v", result)
 	}
+	if result.Note != restoreAIProviderNote {
+		t.Fatalf("restore note = %q, want %q", result.Note, restoreAIProviderNote)
+	}
 	credential, err := fscred.GetCredential(profile.HomeDir, profile.Name, "tenant-new")
 	if err != nil {
 		t.Fatalf("read stored target credential: %v", err)
@@ -369,6 +372,9 @@ func TestRestoreFileSystemBackupWithoutWaitQueuesAndReportsTheTarget(t *testing.
 	}
 	if result.Status != "pending" || result.RestoreID != "rs_1" || result.TargetFileSystemID != "tenant-new" || !result.TargetCredentialsStored {
 		t.Fatalf("result = %#v", result)
+	}
+	if result.Note != restoreAIProviderPendingNote {
+		t.Fatalf("queued restore note = %q, want %q", result.Note, restoreAIProviderPendingNote)
 	}
 	if polls != 0 {
 		t.Fatalf("polls = %d, want none without --wait", polls)
@@ -455,35 +461,65 @@ func TestRestoreFileSystemBackupKeepsTheServerConflict(t *testing.T) {
 }
 
 func TestRestoreFileSystemBackupFailedJobKeepsTheTargetItCreated(t *testing.T) {
+	for _, terminalStatus := range []string{restoreStatusFailed, restoreStatusRolledBack} {
+		t.Run(terminalStatus, func(t *testing.T) {
+			service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
+					writeAdminJSON(t, w, http.StatusOK, readyBackup())
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restore-jobs"):
+					writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace", "api_key": "owner-token"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restore-jobs/rs_1"):
+					writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": terminalStatus, "last_error": "restore target is not empty", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+				}
+			})
+			displayName := "restored-workspace"
+
+			_, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
+				Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", DisplayName: &displayName, Wait: true,
+			})
+			if got := apperr.CodeFor(err); got != "fs.restore_failed" {
+				t.Fatalf("code = %q", got)
+			}
+			if !strings.Contains(apperr.MessageFor(err), "restore target is not empty") {
+				t.Fatalf("message = %q", apperr.MessageFor(err))
+			}
+			if !strings.Contains(apperr.MessageFor(err), "delete-file-system --file-system-id tenant-new --confirm-file-system-name restored-workspace") {
+				t.Fatalf("message = %q, want the kept-target cleanup command", apperr.MessageFor(err))
+			}
+			partial := err.(interface{ StructuredResult() any }).StructuredResult().(RestoreFileSystemBackupResult)
+			if partial.TargetFileSystemID != "tenant-new" || partial.TargetDisplayName != "restored-workspace" || partial.Status != terminalStatus {
+				t.Fatalf("partial result = %#v", partial)
+			}
+			if partial.TargetCredentialsStored != true {
+				t.Fatalf("partial credential state = %+v, want target credentials preserved", partial)
+			}
+			if partial.Note != "" || strings.Contains(partial.Human(), "keyword search works") {
+				t.Fatalf("failed restore note = %q (human %q), want no search-availability advice", partial.Note, partial.Human())
+			}
+		})
+	}
+}
+
+func TestRestoreFileSystemBackupImmediateTerminalFailureOmitsNote(t *testing.T) {
 	service, profile, _ := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/backups/bk_1"):
 			writeAdminJSON(t, w, http.StatusOK, readyBackup())
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/restore-jobs"):
-			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "pending", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace", "api_key": "owner-token"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/restore-jobs/rs_1"):
-			writeAdminJSON(t, w, http.StatusOK, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": "failed", "last_error": "restore target is not empty", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
+			writeAdminJSON(t, w, http.StatusAccepted, map[string]any{"restore_id": "rs_1", "backup_id": "bk_1", "status": restoreStatusFailed, "last_error": "restore failed before work", "source": map[string]any{"tenant_id": "tenant-1"}, "target": map[string]any{"tenant_id": "tenant-new", "display_name": "restored-workspace", "api_key": "owner-token"}, "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z"})
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
 		}
 	})
-	displayName := "restored-workspace"
-
 	_, err := service.RestoreFileSystemBackup(context.Background(), RestoreFileSystemBackupOptions{
-		Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", DisplayName: &displayName, Wait: true,
+		Profile: profile, FileSystemID: "tenant-1", BackupID: "bk_1", Wait: true,
 	})
-	if got := apperr.CodeFor(err); got != "fs.restore_failed" {
-		t.Fatalf("code = %q", got)
-	}
-	if !strings.Contains(apperr.MessageFor(err), "restore target is not empty") {
-		t.Fatalf("message = %q", apperr.MessageFor(err))
-	}
-	if !strings.Contains(apperr.MessageFor(err), "delete-file-system --file-system-id tenant-new --confirm-file-system-name restored-workspace") {
-		t.Fatalf("message = %q, want the kept-target cleanup command", apperr.MessageFor(err))
-	}
 	partial := err.(interface{ StructuredResult() any }).StructuredResult().(RestoreFileSystemBackupResult)
-	if partial.TargetFileSystemID != "tenant-new" || partial.TargetDisplayName != "restored-workspace" || partial.Status != "failed" {
-		t.Fatalf("partial result = %#v", partial)
+	if partial.TargetFileSystemID != "tenant-new" || partial.Status != restoreStatusFailed || partial.Note != "" {
+		t.Fatalf("partial result = %#v, want kept target without search advice", partial)
 	}
 }
 
@@ -621,7 +657,7 @@ func TestBackupSettingValidatesTheWindow(t *testing.T) {
 	service, profile, log := backupTestService(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("invalid window made a request: %s %s", r.Method, r.URL.RequestURI())
 	})
-	for _, days := range []int{0, -1, 181} {
+	for _, days := range []int{0, -1, 31} {
 		_, err := service.UpdateFileSystemBackupSetting(context.Background(), UpdateFileSystemBackupSettingOptions{Profile: profile, FileSystemID: "tenant-1", RetentionDays: days})
 		if got := apperr.CodeFor(err); got != "fs.backup_retention_invalid" {
 			t.Fatalf("days %d: code = %q (%v)", days, got, err)
@@ -765,9 +801,9 @@ func TestBackupHumanRendering(t *testing.T) {
 	}
 
 	restore.TargetDisplayName = "restored-workspace"
-	createdTarget := RestoreFileSystemBackupResult{FileSystemRestore: restore, TargetCredentialsStored: true}
+	createdTarget := RestoreFileSystemBackupResult{FileSystemRestore: restore, TargetCredentialsStored: true, Note: restoreAIProviderNote}
 	createdText := createdTarget.Human()
-	for _, want := range []string{"Target file system ID: tenant-2 (restored-workspace)", "Target credentials stored: true"} {
+	for _, want := range []string{"Target file system ID: tenant-2 (restored-workspace)", "Target credentials stored: true", "Note: " + restoreAIProviderNote} {
 		if !strings.Contains(createdText, want) {
 			t.Fatalf("created-target text missing %q:\n%s", want, createdText)
 		}
