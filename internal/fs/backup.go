@@ -175,13 +175,17 @@ type ListFileSystemRestoresResult struct {
 	Restores     []FileSystemRestore `json:"restores"`
 }
 
+const restoreAIProviderNote = "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search does not."
+
 // RestoreFileSystemBackupResult reports the restore and the file system it
 // created. TargetFSToken is present only when the one-time owner token could not
 // be stored locally: it is the only copy of a secret that cannot be read again.
+// Note carries the per-file-system AI provider reminder for a restored target.
 type RestoreFileSystemBackupResult struct {
 	FileSystemRestore
 	TargetCredentialsStored bool   `json:"target_credentials_stored"`
 	TargetFSToken           string `json:"target_fs_token,omitempty"`
+	Note                    string `json:"note,omitempty"`
 }
 
 // BackupSetting is one tenant's backup setting. Retention is a named group so a
@@ -369,6 +373,7 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if created.Target.TenantID == "" {
 		return result, apiContractError("restore response did not include a target tenant_id", nil)
 	}
+	result.Note = restoreAIProviderNote
 	if strings.TrimSpace(created.Target.APIKey) == "" {
 		result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
 		result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)

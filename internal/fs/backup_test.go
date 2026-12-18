@@ -330,6 +330,9 @@ func TestRestoreFileSystemBackupCreatesTargetAndStoresToken(t *testing.T) {
 	if !result.TargetCredentialsStored || result.TargetDisplayName != "restored-workspace" || result.TargetFSToken != "" {
 		t.Fatalf("target metadata = %#v", result)
 	}
+	if result.Note != restoreAIProviderNote {
+		t.Fatalf("restore note = %q, want %q", result.Note, restoreAIProviderNote)
+	}
 	credential, err := fscred.GetCredential(profile.HomeDir, profile.Name, "tenant-new")
 	if err != nil {
 		t.Fatalf("read stored target credential: %v", err)
@@ -765,9 +768,9 @@ func TestBackupHumanRendering(t *testing.T) {
 	}
 
 	restore.TargetDisplayName = "restored-workspace"
-	createdTarget := RestoreFileSystemBackupResult{FileSystemRestore: restore, TargetCredentialsStored: true}
+	createdTarget := RestoreFileSystemBackupResult{FileSystemRestore: restore, TargetCredentialsStored: true, Note: restoreAIProviderNote}
 	createdText := createdTarget.Human()
-	for _, want := range []string{"Target file system ID: tenant-2 (restored-workspace)", "Target credentials stored: true"} {
+	for _, want := range []string{"Target file system ID: tenant-2 (restored-workspace)", "Target credentials stored: true", "Note: " + restoreAIProviderNote} {
 		if !strings.Contains(createdText, want) {
 			t.Fatalf("created-target text missing %q:\n%s", want, createdText)
 		}

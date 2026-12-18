@@ -100,6 +100,9 @@ func (r RestoreFileSystemBackupResult) Human() string {
 	if r.TargetFSToken != "" {
 		lines = append(lines, "Target FS token: "+r.TargetFSToken)
 	}
+	if r.Note != "" {
+		lines = append(lines, "Note: "+r.Note)
+	}
 	return strings.Join(lines, "\n")
 }
 
