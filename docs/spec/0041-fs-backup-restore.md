@@ -173,7 +173,8 @@ implicit-resource-selection flag families.
   naming it, and deleting it is the caller's decision.
 - A ready restore report includes the reminder: "If the original file system
   used its own AI provider, set it again. Until then, keyword search works, but
-  semantic search does not." The restored file system has its own AI provider
+  semantic search may be unavailable or return incomplete results." The
+  restored file system has its own AI provider
   configuration. A still-running restore reports the conditional reminder
   "Once the restore is ready, configure your original custom provider again.",
   and failed or rolled-back restores omit the search-availability advice while

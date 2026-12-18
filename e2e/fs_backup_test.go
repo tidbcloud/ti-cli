@@ -402,7 +402,7 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	restored.wantStdoutContains(`"target_credentials_stored": true`)
 	restored.wantStdoutContains(`"target_display_name": "ti-e2e-restored"`)
 	restored.wantStdoutContains(`"status": "ready"`)
-	restored.wantStdoutContains(`"note": "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search does not."`)
+	restored.wantStdoutContains(`"note": "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search may be unavailable or return incomplete results."`)
 	restored.wantStdoutNotContains(`"target_fs_token"`)
 	admin.mu.Lock()
 	restoreBody, tenantPosts := admin.restoreBody, admin.tenantPosts

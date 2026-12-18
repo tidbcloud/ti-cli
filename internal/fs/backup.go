@@ -176,7 +176,7 @@ type ListFileSystemRestoresResult struct {
 }
 
 const (
-	restoreAIProviderNote        = "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search does not."
+	restoreAIProviderNote        = "If the original file system used its own AI provider, set it again. Until then, keyword search works, but semantic search may be unavailable or return incomplete results."
 	restoreAIProviderPendingNote = "Once the restore is ready, configure your original custom provider again."
 )
 
@@ -390,10 +390,10 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 	if created.Target.TenantID == "" {
 		return result, apiContractError("restore response did not include a target tenant_id", nil)
 	}
+	result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
+	result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
+	result.Note = restoreAIProviderNoteForStatus(result.Status)
 	if strings.TrimSpace(created.Target.APIKey) == "" {
-		result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
-		result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
-		result.Note = restoreAIProviderNoteForStatus(result.Status)
 		return result, &partialResultError{
 			code:     "fs.restore_token_missing",
 			category: "api",
@@ -402,13 +402,10 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 			result:   result,
 		}
 	}
-	result.FileSystemRestore = mapAdminRestore(fileSystemID, created)
-	result.TargetDisplayName = effectiveTenantDisplayName(created.Target.TenantID, created.Target.DisplayName)
 	result.TargetCredentialsStored = s.storeCreatedFileSystemCredentials(ctx, opts.Profile, homeDir, created.Target.TenantID, endpoint.RegionCode, endpoint.BaseURL, created.Target.APIKey)
 	if !result.TargetCredentialsStored {
 		result.TargetFSToken = created.Target.APIKey
 	}
-	result.Note = restoreAIProviderNoteForStatus(result.Status)
 	if !opts.Wait {
 		return result, nil
 	}
