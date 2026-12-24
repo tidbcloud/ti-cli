@@ -16,6 +16,7 @@ import (
 // that a backup is ready and how large it is, not where its bytes live.
 type AdminBackup struct {
 	BackupID       string     `json:"backup_id"`
+	BackupName     string     `json:"backup_name,omitempty"`
 	TenantID       string     `json:"tenant_id"`
 	Status         string     `json:"status"`
 	Phase          string     `json:"phase,omitempty"`
@@ -67,10 +68,17 @@ type AdminRestoreListResponse struct {
 	Items []AdminRestore `json:"items"`
 }
 
+// AdminBackupCreateRequest overrides the generated name and retention for one backup.
+type AdminBackupCreateRequest struct {
+	BackupName string                      `json:"backup_name,omitempty"`
+	Retention  *AdminBackupRetentionUpdate `json:"retention,omitempty"`
+}
+
 // AdminRestoreCreateRequest names the file system a restore creates. The server
 // provisions it and returns the target and its one-time owner token; a restore
 // never merges an archive into an existing tenant.
 type AdminRestoreCreateRequest struct {
+	ProjectID   *uint64           `json:"project_id,omitempty"`
 	DisplayName string            `json:"display_name,omitempty"`
 	Label       map[string]string `json:"label,omitempty"`
 }
@@ -86,7 +94,7 @@ type AdminBackupSetting struct {
 	Retention AdminBackupRetention `json:"retention"`
 }
 
-// AdminBackupRetentionUpdate sets the tenant's retention window.
+// AdminBackupRetentionUpdate sets the retention window for a backup or tenant.
 type AdminBackupRetentionUpdate struct {
 	Days int `json:"days"`
 }
@@ -203,12 +211,12 @@ func (c *Client) ListAdminBackups(ctx context.Context, creds TiDBCloudCredential
 
 // CreateAdminBackup queues a logical backup. The tenant must be active or
 // read_only; the archive becomes restorable only after the job finishes.
-func (c *Client) CreateAdminBackup(ctx context.Context, creds TiDBCloudCredentials, tenantID string) (AdminBackup, error) {
+func (c *Client) CreateAdminBackup(ctx context.Context, creds TiDBCloudCredentials, tenantID string, input AdminBackupCreateRequest) (AdminBackup, error) {
 	target, err := adminBackupsPath(tenantID)
 	if err != nil {
 		return AdminBackup{}, err
 	}
-	req, err := c.api.NewRequest(ctx, http.MethodPost, target, struct{}{})
+	req, err := c.api.NewRequest(ctx, http.MethodPost, target, input)
 	if err != nil {
 		return AdminBackup{}, err
 	}

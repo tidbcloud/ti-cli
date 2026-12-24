@@ -12,11 +12,11 @@ the cross-platform vet pass.
 Live verification of the current contract is **pending**: it requires a
 deployment whose admin API serves the restore endpoint that creates its target
 (`POST /v1/admin/tenants/{id}/backups/{backup_id}/restore-jobs` with
-`{display_name, label}` and a `target` file system with `api_key` in the response) and keeps a
+`{project_id, display_name, label}` and a `target` file system with `api_key` in the response) and keeps a
 deleted tenant's archive readable. The earlier staging run on 2026-12-11
 verified the previous contract (a required existing target); it is not evidence
 for this one. Keep this spec outside `done/` until the re-run is recorded here:
-`make live-e2e-fs` against a deployment with `tidbcloud/fs#475`, plus one restore whose source file
+`make live-e2e-fs` against a deployment with `tidbcloud/fs#631`, plus one restore whose source file
 system has already been deleted.
 
 ## Goal
@@ -92,12 +92,12 @@ Out of scope:
 ## User-Facing Commands
 
 ```text
-ti fs create-file-system-backup --file-system-id <id> [--wait]
+ti fs create-file-system-backup --file-system-id <id> [--backup-name <name>] [--retention-days N] [--wait]
 ti fs list-file-system-backups --file-system-id <id> [--limit N] [--before TS] [--all]
 ti fs describe-file-system-backup --file-system-id <id> --backup-id <id>
 ti fs delete-file-system-backup --file-system-id <id> --backup-id <id> --confirm-backup-id <id>
 ti fs restore-file-system-backup --file-system-id <id> --backup-id <id> \
-  [--display-name <name>] [--label k=v]... [--wait]
+  [--project-id <id>] [--display-name <name>] [--label k=v]... [--wait]
 ti fs list-file-system-restore-jobs --file-system-id <id> --backup-id <id>
 ti fs describe-file-system-restore-job --file-system-id <id> --backup-id <id> --restore-id <id>
 ti fs describe-file-system-backup-setting --file-system-id <id>
@@ -113,10 +113,12 @@ implicit-resource-selection flag families.
 
 ### Backup creation
 
-- `create-file-system-backup` sends an empty JSON object to
-  `POST /v1/admin/tenants/{file_system_id}/backups`. The archive covers every
-  table the tenant owns; the retention window comes from the tenant's backup
-  setting, so the command has no retention flag.
+- `create-file-system-backup` sends `{}` by default to
+  `POST /v1/admin/tenants/{file_system_id}/backups`. Optional fields are
+  `backup_name` (trimmed, up to 128 characters without control characters)
+  and `retention.days` (1–30 days for this backup only). The server generates
+  `backup-YYYYMMDD-HHMMSS.sss` in UTC for missing or blank names and uses
+  the file system setting when retention is omitted. Names can repeat.
 - The response is `202 Accepted` with a queued archive. Without `--wait` the
   command prints that state and returns.
 - `--wait` polls `GET /v1/admin/tenants/{id}/backups/{backup_id}` every 5
@@ -144,8 +146,11 @@ implicit-resource-selection flag families.
 
 ### Restore target
 
-- The backend creates the file system: `POST .../restore-jobs` carries only
-  `display_name` and `label`, and its response is the restore job with `source`
+- `--project-id` selects the target in the same organization. The server
+  authorizes both scopes. Omission inherits the caller's scope. An explicit
+  zero requests an unlabelled target and requires organization scope.
+- `POST .../restore-jobs` accepts optional `project_id`, `display_name`
+  and `label`, and its response is the restore job with `source`
   and `target` file system objects (`tenant_id`, `display_name`) plus the
   target's one-time `api_key`. There is no existing-target mode, so a restore
   can never merge an archive into live metadata.
@@ -208,7 +213,7 @@ implicit-resource-selection flag families.
 
 - Structured JSON is the default for every command; text rendering is available
   with `--output text`.
-- Backup JSON carries `file_system_id`, `backup_id`, `status`, `phase`,
+- Backup JSON carries `file_system_id`, `backup_id`, `backup_name`, `status`, `phase`,
   `snapshot_at`, `row_count`, `object_count`, `object_bytes`, `created_by`,
   `created_at`, `updated_at`, `expires_at`, `materialized_at` and `last_error`.
   The product calls the owner a file system even though the server field is
@@ -233,7 +238,7 @@ the setting. Each plan validates local flags and credentials,
 resolves the region, and reports a request summary plus checks
 (`config_and_credentials`, `endpoint_selection`, `permission_requirement`,
 `file_system_id`, and the command-specific `backup_id`, `delete_confirmation`,
-`backup_restorability`, `target_file_system`, `target_labels`,
+`backup_name`, `backup_restorability`, `target_project_id`, `target_file_system`, `target_labels`,
 `retention_window`, `post_create_wait`). A dry run never sends a request, and it does not create the
 target file system. Read-only reads reject `--dry-run` as unknown, like the rest
 of the CLI.
@@ -245,7 +250,8 @@ of the CLI.
   `fs.missing_backup_id`, `fs.invalid_backup_id`, `fs.missing_restore_id`,
   `fs.invalid_restore_id`, `fs.missing_backup_confirmation`,
   `fs.backup_confirmation_mismatch`, `fs.backup_limit_invalid`,
-  `fs.backup_cursor_invalid`, `fs.backup_retention_invalid`.
+  `fs.backup_cursor_invalid`, `fs.backup_retention_invalid`, `fs.backup_name_invalid`,
+  `fs.project_id_invalid`.
 - A restore requested from an archive that is not `ready` or `materialized`
   is `fs.backup_not_restorable` and names the archive state.
 - A missing nested resource keeps its own name: `fs.backup_not_found` for an
@@ -296,7 +302,7 @@ of the CLI.
 | `GET` | `/v1/admin/tenants/{id}/backup-setting` | `describe-file-system-backup-setting` |
 | `PUT` | `/v1/admin/tenants/{id}/backup-setting` | `update-file-system-backup-setting` |
 
-The restore request body is `{"display_name": "<name>", "label": {...}}`; both
+The restore request body is `{"project_id": 200, "display_name": "<name>", "label": {...}}`. All
 fields are optional, and the create response adds the target's one-time
 `api_key`. The setting update body is `{"retention": {"days": <1-30>}}`. The
 backup `DELETE` answers `204` with no body.
