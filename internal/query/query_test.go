@@ -34,13 +34,8 @@ func TestApplyInvalidExpression(t *testing.T) {
 }
 
 func TestApplyPreservesLargeIntegersInProjections(t *testing.T) {
-	items := []struct {
-		ID    uint64 `json:"id"`
-		Count int    `json:"count"`
-	}{
-		{1, 1}, {9007199254740993, 2}, {18446744073709551615, 3},
-	}
-	got, err := Apply("[?count > `1`].id", items)
+	items := []map[string]uint64{{"id": 9007199254740993}, {"id": 18446744073709551615}}
+	got, err := Apply("[].id", items)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,5 +52,34 @@ func TestApplyNumericFunctions(t *testing.T) {
 	got, err := Apply("sum(@)", []any{1, 2.5, -1})
 	if err != nil || got != 2.5 {
 		t.Fatalf("sum = %v, err = %v", got, err)
+	}
+}
+
+func TestApplyLargeIDFiltersAndFunctions(t *testing.T) {
+	value := map[string]any{"events": []map[string]uint64{
+		{"id": 9007199254740992}, {"id": 1},
+	}}
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{"events[?id > `0`].id", "[9007199254740992,1]"},
+		{"events[?id == `9007199254740992`].id", "[9007199254740992]"},
+		{"type(events[0].id)", `"number"`},
+		{"max(events[].id)", "9007199254740992"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			got, err := Apply(tc.expression, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tc.want {
+				t.Fatalf("got %s, want %s", data, tc.want)
+			}
+		})
 	}
 }

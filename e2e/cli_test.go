@@ -2915,7 +2915,7 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 		eventAuth = [2]string{r.Header.Get("X-TiDBCloud-Public-Key"), r.Header.Get("X-TiDBCloud-Private-Key")}
 		eventMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"events":[{"id":44,"type":"EventGenerateFilesystemToken","created_at":"2026-11-17T10:05:00.000Z","status":"succeeded","author":"user@example.com","summary":"Filesystem token generated: ci-deploy.","resource":{"kind":"token","id":"token-1","name":"ci-deploy"}},{"id":43,"type":"EventGenerateFilesystemToken","created_at":"2026-11-17T10:05:00.000Z","status":"started","author":"user@example.com","summary":"Generating filesystem token: ci-deploy."}],"total":7,"next_before_id":43}`))
+		_, _ = w.Write([]byte(`{"events":[{"id":9007199254740992,"type":"EventGenerateFilesystemToken","created_at":"2026-11-17T10:05:00.000Z","status":"succeeded","author":"user@example.com","summary":"Filesystem token generated: ci-deploy.","resource":{"kind":"token","id":"token-1","name":"ci-deploy"}},{"id":43,"type":"EventGenerateFilesystemToken","created_at":"2026-11-17T10:05:00.000Z","status":"started","author":"user@example.com","summary":"Generating filesystem token: ci-deploy."}],"total":7,"next_before_id":43}`))
 	}))
 	defer eventServer.Close()
 	regionsServer := newFakeFSRegions(t, fakeFSRegion{RegionCode: "aws-us-east-1", CloudProvider: "aws", ServiceAddress: eventServer.URL})
@@ -2939,7 +2939,7 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 		"--start-time", "2026-01-01T08:00:00+08:00",
 		"--end-time", "2026-01-02T00:00:00Z",
 		"--limit", "2",
-		"--before-id", "45")
+		"--before-id", "9007199254740993")
 	events.wantExitCode(0)
 	events.wantStdoutContains(`"file_system_id": "tenant-events"`)
 	events.wantStdoutContains(`"summary": "Filesystem token generated: ci-deploy."`)
@@ -2956,7 +2956,7 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 		"start_time=2026-01-01T00%3A00%3A00Z",
 		"end_time=2026-01-02T00%3A00%3A00Z",
 		"limit=2",
-		"before_id=45",
+		"before_id=9007199254740993",
 	} {
 		if !strings.Contains(capturedQuery, want) {
 			t.Fatalf("event query missing %q: %s", want, capturedQuery)
@@ -2971,6 +2971,14 @@ func TestFSListFileSystemEventsReadsTheAdminChangeLog(t *testing.T) {
 	eventsText.wantExitCode(0)
 	eventsText.wantStdoutContains("Filesystem token generated: ci-deploy.")
 	eventsText.wantStdoutContains("Shown 2 of 7 events.")
+
+	filtered := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
+		"--file-system-id", "tenant-events", "--query", "events[?id > `0`].id")
+	filtered.wantExitCode(0)
+	var ids []uint64
+	if err := json.Unmarshal([]byte(filtered.stdout), &ids); err != nil || !reflect.DeepEqual(ids, []uint64{9007199254740992, 43}) {
+		t.Fatalf("filtered IDs = %s, err = %v", filtered.stdout, err)
+	}
 
 	invalidStatus := runTIWithInput(t, bin, "", env, "--profile", "stage", "fs", "list-file-system-events",
 		"--file-system-id", "tenant-events", "--status", "done")
