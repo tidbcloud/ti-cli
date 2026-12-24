@@ -524,16 +524,21 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	targetPlan := run(append(targetArgs, "--output", "text")...)
 	targetPlan.wantExitCode(0)
 	targetPlan.wantStdoutContains("9007199254740993")
-	for _, format := range []string{"json", "text"} {
-		id := run(append(targetArgs, "--query", "request.body.project_id", "--output", format)...)
-		id.wantExitCode(0)
-		if strings.TrimSpace(id.stdout) != "9007199254740993" {
-			t.Errorf("queried %s project ID = %q", format, id.stdout)
+	for _, query := range []string{"request.body.project_id", "(request.body.project_id)"} {
+		for _, format := range []string{"json", "text"} {
+			id := run(append(targetArgs, "--query", query, "--output", format)...)
+			id.wantExitCode(0)
+			if strings.TrimSpace(id.stdout) != "9007199254740993" {
+				t.Errorf("%s query %q returned project ID %q", format, query, id.stdout)
+			}
 		}
 	}
 	body := run(append(targetArgs, "--query", "request.body")...)
 	body.wantExitCode(0)
 	body.wantStdoutContains(`"project_id": 9007199254740993`)
+	aliased := run(append(targetArgs, "--query", `{"target?": request.body.project_id}`)...)
+	aliased.wantExitCode(0)
+	aliased.wantStdoutContains(`"target?": 9007199254740993`)
 
 	// Read-only reads reject --dry-run; mutations plan without writing.
 	readOnly := run("fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--dry-run")

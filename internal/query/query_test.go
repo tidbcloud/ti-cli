@@ -48,6 +48,27 @@ func TestApplyPreservesLargeIntegersInProjections(t *testing.T) {
 	}
 }
 
+func TestApplyGroupedAndQuotedProjections(t *testing.T) {
+	value := map[string]uint64{"id": 9007199254740993}
+	for _, expression := range []string{
+		"((id))",
+		`{"target?": (id)}."target?"`,
+		`{"escaped\">=max(": id}.* | [0]`,
+		`['it\'s (ok)?', id] | [1]`,
+		"[`\": != ? (\"`, id] | [1]",
+	} {
+		got, err := Apply(expression, value)
+		if err != nil {
+			t.Errorf("%s: %v", expression, err)
+			continue
+		}
+		data, err := json.Marshal(got)
+		if err != nil || string(data) != "9007199254740993" {
+			t.Errorf("%s: got %s, err = %v", expression, data, err)
+		}
+	}
+}
+
 func TestApplyNumericFunctions(t *testing.T) {
 	got, err := Apply("sum(@)", []any{1, 2.5, -1})
 	if err != nil || got != 2.5 {
@@ -66,6 +87,7 @@ func TestApplyLargeIDFiltersAndFunctions(t *testing.T) {
 		{"events[?id > `0`].id", "[9007199254740992,1]"},
 		{"events[?id == `9007199254740992`].id", "[9007199254740992]"},
 		{"type(events[0].id)", `"number"`},
+		{`type (("events"[0].id))`, `"number"`},
 		{"max(events[].id)", "9007199254740992"},
 	} {
 		t.Run(tc.expression, func(t *testing.T) {
