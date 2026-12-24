@@ -13,6 +13,9 @@ func (r FileSystemBackup) Human() string {
 		"Backup ID: " + r.BackupID,
 		"Status: " + r.Status,
 	}
+	if r.BackupName != "" {
+		lines = append(lines, "Backup name: "+r.BackupName)
+	}
 	if r.Phase != "" {
 		lines = append(lines, "Phase: "+r.Phase)
 	}
@@ -47,13 +50,13 @@ func (r ListFileSystemBackupsResult) Human() string {
 	}
 	var out strings.Builder
 	writer := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(writer, "BACKUP_ID\tSTATUS\tROWS\tOBJECTS\tBYTES\tCREATED\tEXPIRES")
+	_, _ = fmt.Fprintln(writer, "BACKUP_ID\tBACKUP_NAME\tSTATUS\tROWS\tOBJECTS\tBYTES\tCREATED\tEXPIRES")
 	for _, backup := range r.Backups {
 		expires := "-"
 		if backup.ExpiresAt != nil {
 			expires = formatTime(*backup.ExpiresAt)
 		}
-		_, _ = fmt.Fprintf(writer, "%s\t%s\t%d\t%d\t%d\t%s\t%s\n", backup.BackupID, backup.Status, backup.RowCount, backup.ObjectCount, backup.ObjectBytes, formatTime(backup.CreatedAt), expires)
+		_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\n", backup.BackupID, backup.BackupName, backup.Status, backup.RowCount, backup.ObjectCount, backup.ObjectBytes, formatTime(backup.CreatedAt), expires)
 	}
 	_ = writer.Flush()
 	_, _ = fmt.Fprintf(&out, "Shown %d backup(s).", len(r.Backups))

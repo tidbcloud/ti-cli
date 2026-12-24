@@ -131,7 +131,7 @@ func renderQueryText(w io.Writer, value any) error {
 	case nil:
 		_, err := fmt.Fprintln(w, "null")
 		return err
-	case string, bool, float64:
+	case string, bool, float64, json.Number:
 		_, err := fmt.Fprintln(w, textCell(typed))
 		return err
 	case []any:
@@ -208,9 +208,7 @@ func textCell(value any) string {
 		return "null"
 	case string:
 		return typed
-	case bool:
-		return fmt.Sprint(typed)
-	case float64:
+	case bool, float64, json.Number:
 		return fmt.Sprint(typed)
 	default:
 		encoded, err := json.Marshal(value)

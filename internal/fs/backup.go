@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/tidbcloud/ti-cli/internal/api/endpoints"
 	apifs "github.com/tidbcloud/ti-cli/internal/api/fs"
@@ -21,7 +23,7 @@ const (
 	// locally instead of being clamped into an answer the caller did not ask for.
 	MaxBackupListLimit = 100
 	// MinBackupRetentionDays and MaxBackupRetentionDays mirror the server's
-	// accepted window; the tenant setting decides how long a new backup lives.
+	// accepted window for both tenant defaults and individual backups.
 	MinBackupRetentionDays = 1
 	MaxBackupRetentionDays = 30
 	// defaultBackupWaitTimeout bounds one --wait. Backup and restore move table
@@ -47,11 +49,13 @@ const (
 )
 
 // CreateFileSystemBackupOptions queues a logical snapshot of every table the
-// archive owns. WaitUntilReady follows the job until it is restorable.
+// archive owns. Wait follows the job until it is restorable.
 type CreateFileSystemBackupOptions struct {
-	Profile      *config.Profile
-	FileSystemID string
-	Wait         bool
+	Profile       *config.Profile
+	FileSystemID  string
+	BackupName    string
+	RetentionDays *int
+	Wait          bool
 }
 
 type ListFileSystemBackupsOptions struct {
@@ -86,6 +90,7 @@ type RestoreFileSystemBackupOptions struct {
 	Profile      *config.Profile
 	FileSystemID string
 	BackupID     string
+	ProjectID    *uint64
 	DisplayName  *string
 	Labels       map[string]string
 	Wait         bool
@@ -122,6 +127,7 @@ type UpdateFileSystemBackupSettingOptions struct {
 type FileSystemBackup struct {
 	FileSystemID   string     `json:"file_system_id"`
 	BackupID       string     `json:"backup_id"`
+	BackupName     string     `json:"backup_name,omitempty"`
 	Status         string     `json:"status"`
 	Phase          string     `json:"phase,omitempty"`
 	SnapshotAt     *time.Time `json:"snapshot_at,omitempty"`
@@ -221,7 +227,7 @@ type BackupRetention struct {
 // CreateFileSystemBackup queues a backup and, with --wait, follows it until it
 // is restorable or has failed.
 func (s Service) CreateFileSystemBackup(ctx context.Context, opts CreateFileSystemBackupOptions) (FileSystemBackup, error) {
-	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "create-file-system-backup")
+	fileSystemID, request, err := backupCreateInputs(opts)
 	if err != nil {
 		return FileSystemBackup{}, err
 	}
@@ -235,7 +241,7 @@ func (s Service) CreateFileSystemBackup(ctx context.Context, opts CreateFileSyst
 	if err != nil {
 		return FileSystemBackup{}, err
 	}
-	created, err := client.CreateAdminBackup(ctx, creds, fileSystemID)
+	created, err := client.CreateAdminBackup(ctx, creds, fileSystemID, request)
 	if err != nil {
 		return FileSystemBackup{}, withCreateRetryAdvice(err, mapBackupError(err, fileSystemID, "", ""),
 			fmt.Sprintf("ti fs list-file-system-backups --file-system-id %s", fileSystemID))
@@ -340,7 +346,8 @@ func (s Service) DeleteFileSystemBackup(ctx context.Context, opts DeleteFileSyst
 // --wait. It first proves the archive is restorable, so no file system is
 // created for a backup that cannot be loaded.
 func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSystemBackupOptions) (RestoreFileSystemBackupResult, error) {
-	result, fileSystemID, backupID, displayName, labels, err := s.restoreInputs(opts)
+	var result RestoreFileSystemBackupResult
+	fileSystemID, backupID, request, err := restoreInputs(opts)
 	if err != nil {
 		return result, err
 	}
@@ -377,10 +384,6 @@ func (s Service) RestoreFileSystemBackup(ctx context.Context, opts RestoreFileSy
 		if _, waitErr := s.waitForBackupReady(ctx, readClient, readCreds, fileSystemID, backupID, FileSystemBackup{FileSystemID: fileSystemID, BackupID: backupID}); waitErr != nil {
 			return result, withoutStructuredResult(waitErr)
 		}
-	}
-	request := apifs.AdminRestoreCreateRequest{Label: labels}
-	if displayName != nil {
-		request.DisplayName = *displayName
 	}
 	created, err := client.CreateAdminRestore(ctx, creds, fileSystemID, backupID, request)
 	if err != nil {
@@ -528,20 +531,53 @@ func (s Service) deleteBackupInputs(opts DeleteFileSystemBackupOptions) (string,
 	return fileSystemID, backupID, nil
 }
 
-func (s Service) restoreInputs(opts RestoreFileSystemBackupOptions) (RestoreFileSystemBackupResult, string, string, *string, map[string]string, error) {
-	result := RestoreFileSystemBackupResult{}
+// ValidateOverrides checks optional flags before the CLI loads a profile.
+func (opts CreateFileSystemBackupOptions) ValidateOverrides() error {
+	name := strings.TrimSpace(opts.BackupName)
+	if utf8.RuneCountInString(name) > 128 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return apperr.New("fs.backup_name_invalid", "usage", 2, "--backup-name must contain at most 128 characters and no control characters")
+	}
+	if opts.RetentionDays != nil {
+		return ValidateBackupRetentionDays(*opts.RetentionDays)
+	}
+	return nil
+}
+
+func backupCreateInputs(opts CreateFileSystemBackupOptions) (string, apifs.AdminBackupCreateRequest, error) {
+	var request apifs.AdminBackupCreateRequest
+	id, err := backupFileSystemID(opts.FileSystemID, "create-file-system-backup")
+	if err != nil {
+		return "", request, err
+	}
+	if err := opts.ValidateOverrides(); err != nil {
+		return "", request, err
+	}
+	request.BackupName = strings.TrimSpace(opts.BackupName)
+	if opts.RetentionDays != nil {
+		request.Retention = &apifs.AdminBackupRetentionUpdate{Days: *opts.RetentionDays}
+	}
+	return id, request, nil
+}
+
+func restoreInputs(opts RestoreFileSystemBackupOptions) (string, string, apifs.AdminRestoreCreateRequest, error) {
+	var request apifs.AdminRestoreCreateRequest
 	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "restore-file-system-backup")
 	if err != nil {
-		return result, "", "", nil, nil, err
+		return "", "", request, err
 	}
 	backupID, err := backupIDFlag(opts.BackupID, "restore-file-system-backup")
 	if err != nil {
-		return result, "", "", nil, nil, err
+		return "", "", request, err
 	}
 	if err := validateCreateMetadata(opts.DisplayName, opts.Labels); err != nil {
-		return result, "", "", nil, nil, err
+		return "", "", request, err
 	}
-	return result, fileSystemID, backupID, opts.DisplayName, opts.Labels, nil
+	request.ProjectID = opts.ProjectID
+	request.Label = opts.Labels
+	if opts.DisplayName != nil {
+		request.DisplayName = *opts.DisplayName
+	}
+	return fileSystemID, backupID, request, nil
 }
 
 // backupFileSystemID validates the required --file-system-id before any
@@ -617,6 +653,7 @@ func mapAdminBackup(fileSystemID string, backup apifs.AdminBackup) FileSystemBac
 	return FileSystemBackup{
 		FileSystemID:   fileSystemID,
 		BackupID:       backup.BackupID,
+		BackupName:     backup.BackupName,
 		Status:         backup.Status,
 		Phase:          backup.Phase,
 		SnapshotAt:     backup.SnapshotTS,

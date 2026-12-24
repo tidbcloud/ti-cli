@@ -2,10 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+
 	"github.com/tidbcloud/ti-cli/internal/apperr"
 	"github.com/tidbcloud/ti-cli/internal/authz"
 	"github.com/tidbcloud/ti-cli/internal/dryrun"
@@ -47,6 +49,8 @@ func newFSCreateFileSystemBackupCommand(info version.Info) *cobra.Command {
 		},
 	}, info)
 	cmd.Flags().String("file-system-id", "", "The file system to back up. Requires TiDB Cloud API credentials.")
+	cmd.Flags().String("backup-name", "", "Name for this backup (up to 128 characters). Defaults to backup-<UTC timestamp>.")
+	cmd.Flags().String("retention-days", "", fmt.Sprintf("Retention for this backup only, %d-%d days. Defaults to the file system setting.", tifs.MinBackupRetentionDays, tifs.MaxBackupRetentionDays))
 	cmd.Flags().Bool("wait", false, "Wait until the backup is ready (up to 30 minutes) before returning.")
 	markUsageRequired(cmd, "file-system-id")
 	return cmd
@@ -181,6 +185,7 @@ func newFSRestoreFileSystemBackupCommand(info version.Info) *cobra.Command {
 	}, info)
 	cmd.Flags().String("file-system-id", "", "The file system that owns the backup. Requires TiDB Cloud API credentials.")
 	cmd.Flags().String("backup-id", "", "The backup ID to restore.")
+	cmd.Flags().String("project-id", "", "Target project ID in the same organization. Defaults to the caller's project scope.")
 	cmd.Flags().String("display-name", "", "Display name for the file system the restore creates. Default: the backend-assigned name.")
 	cmd.Flags().StringArray("label", nil, "Organization-visible metadata label for the created file system, in key=value form. Repeat up to 30 times.")
 	cmd.Flags().Bool("wait", false, "Wait until the restore is ready, failed or rolled back (up to 30 minutes) before returning.")
@@ -297,9 +302,22 @@ func newFSUpdateFileSystemBackupSettingCommand(info version.Info) *cobra.Command
 		},
 	}, info)
 	cmd.Flags().String("file-system-id", "", "The file system whose backup setting is updated. Requires TiDB Cloud API credentials.")
-	cmd.Flags().Int32("retention-days", 0, fmt.Sprintf("How many days a backup created after this call is kept (%d-%d).", tifs.MinBackupRetentionDays, tifs.MaxBackupRetentionDays))
+	cmd.Flags().String("retention-days", "", fmt.Sprintf("How many days a backup created after this call is kept (%d-%d).", tifs.MinBackupRetentionDays, tifs.MaxBackupRetentionDays))
 	markUsageRequired(cmd, "file-system-id", "retention-days")
 	return cmd
+}
+
+// pflag integer flags infer octal from a leading zero. Retention is always decimal.
+func fsBackupRetentionDays(ctx commandContext) (int, error) {
+	raw, err := ctx.StringFlag("retention-days")
+	if err != nil || raw == "" {
+		return 0, err
+	}
+	days, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, apperr.New("fs.backup_retention_invalid", "usage", 2, "--retention-days must be a decimal integer")
+	}
+	return days, nil
 }
 
 func fsCreateFileSystemBackupOptions(ctx commandContext) (tifs.CreateFileSystemBackupOptions, error) {
@@ -311,7 +329,19 @@ func fsCreateFileSystemBackupOptions(ctx commandContext) (tifs.CreateFileSystemB
 	if err != nil {
 		return tifs.CreateFileSystemBackupOptions{}, err
 	}
-	return tifs.CreateFileSystemBackupOptions{FileSystemID: fileSystemID, Wait: wait}, nil
+	name, err := ctx.StringFlag("backup-name")
+	if err != nil {
+		return tifs.CreateFileSystemBackupOptions{}, err
+	}
+	opts := tifs.CreateFileSystemBackupOptions{FileSystemID: fileSystemID, BackupName: name, Wait: wait}
+	if ctx.FlagChanged("retention-days") {
+		days, err := fsBackupRetentionDays(ctx)
+		if err != nil {
+			return tifs.CreateFileSystemBackupOptions{}, err
+		}
+		opts.RetentionDays = &days
+	}
+	return opts, opts.ValidateOverrides()
 }
 
 func fsListFileSystemBackupsOptions(ctx commandContext) (tifs.ListFileSystemBackupsOptions, error) {
@@ -381,6 +411,18 @@ func fsRestoreFileSystemBackupOptions(ctx commandContext) (tifs.RestoreFileSyste
 	if err != nil {
 		return tifs.RestoreFileSystemBackupOptions{}, err
 	}
+	var projectID *uint64
+	if ctx.FlagChanged("project-id") {
+		raw, err := ctx.StringFlag("project-id")
+		if err != nil {
+			return tifs.RestoreFileSystemBackupOptions{}, err
+		}
+		id, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+		if err != nil {
+			return tifs.RestoreFileSystemBackupOptions{}, apperr.New("fs.project_id_invalid", "usage", 2, "--project-id must be an unsigned decimal integer")
+		}
+		projectID = &id
+	}
 	displayName, err := ctx.StringFlag("display-name")
 	if err != nil {
 		return tifs.RestoreFileSystemBackupOptions{}, err
@@ -400,6 +442,7 @@ func fsRestoreFileSystemBackupOptions(ctx commandContext) (tifs.RestoreFileSyste
 	return tifs.RestoreFileSystemBackupOptions{
 		FileSystemID: fileSystemID,
 		BackupID:     backupID,
+		ProjectID:    projectID,
 		DisplayName:  parsedDisplayName,
 		Labels:       parsedLabels,
 		Wait:         wait,
@@ -439,12 +482,12 @@ func fsUpdateFileSystemBackupSettingOptions(ctx commandContext) (tifs.UpdateFile
 	if err != nil {
 		return tifs.UpdateFileSystemBackupSettingOptions{}, err
 	}
-	retentionDays, err := ctx.Int32Flag("retention-days")
+	retentionDays, err := fsBackupRetentionDays(ctx)
 	if err != nil {
 		return tifs.UpdateFileSystemBackupSettingOptions{}, err
 	}
-	if err := tifs.ValidateBackupRetentionDays(int(retentionDays)); err != nil {
+	if err := tifs.ValidateBackupRetentionDays(retentionDays); err != nil {
 		return tifs.UpdateFileSystemBackupSettingOptions{}, err
 	}
-	return tifs.UpdateFileSystemBackupSettingOptions{FileSystemID: fileSystemID, RetentionDays: int(retentionDays)}, nil
+	return tifs.UpdateFileSystemBackupSettingOptions{FileSystemID: fileSystemID, RetentionDays: retentionDays}, nil
 }

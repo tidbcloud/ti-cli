@@ -12,7 +12,7 @@ import (
 )
 
 func (s Service) DryRunCreateFileSystemBackup(ctx context.Context, commandPath string, opts CreateFileSystemBackupOptions) (dryrun.Result, error) {
-	fileSystemID, err := backupFileSystemID(opts.FileSystemID, "create-file-system-backup")
+	fileSystemID, request, err := backupCreateInputs(opts)
 	if err != nil {
 		return dryrun.Result{}, err
 	}
@@ -25,7 +25,13 @@ func (s Service) DryRunCreateFileSystemBackup(ctx context.Context, commandPath s
 		endpointDryRunCheck(endpoint, nil),
 		{Name: "permission_requirement", Status: "passed", Message: string(authz.FSBackupCreate)},
 		{Name: "file_system_id", Status: "passed", Message: fileSystemID},
-		{Name: "request_construction", Status: "passed", Message: "normal execution snapshots the tenant's metadata tables in one transaction and pins the objects they reference; the retention window comes from the tenant's backup setting, and the archive becomes restorable only after the job finishes"},
+		{Name: "request_construction", Status: "passed", Message: "the server generates a name and uses the file system retention setting unless overridden below"},
+	}
+	if request.BackupName != "" {
+		checks = append(checks, dryrun.Check{Name: "backup_name", Status: "passed", Message: request.BackupName})
+	}
+	if request.Retention != nil {
+		checks = append(checks, dryrun.Check{Name: "retention_window", Status: "passed", Message: fmt.Sprintf("%d days for this backup only", request.Retention.Days)})
 	}
 	if opts.Wait {
 		checks = append(checks, dryrun.Check{Name: "post_create_wait", Status: "passed", Message: fmt.Sprintf("normal execution follows the job until it is ready or has failed, up to %s", s.backupWaitTimeout())})
@@ -36,6 +42,7 @@ func (s Service) DryRunCreateFileSystemBackup(ctx context.Context, commandPath s
 		dryrun.RequestSummary{
 			Method:      http.MethodPost,
 			Path:        "/v1/admin/tenants/" + fileSystemID + "/backups",
+			Body:        request,
 			Description: "authenticated with the selected profile's TiDB Cloud API-key headers",
 		},
 		checks...,
@@ -69,7 +76,7 @@ func (s Service) DryRunDeleteFileSystemBackup(ctx context.Context, commandPath s
 }
 
 func (s Service) DryRunRestoreFileSystemBackup(ctx context.Context, commandPath string, opts RestoreFileSystemBackupOptions) (dryrun.Result, error) {
-	_, fileSystemID, backupID, displayName, labels, err := s.restoreInputs(opts)
+	fileSystemID, backupID, request, err := restoreInputs(opts)
 	if err != nil {
 		return dryrun.Result{}, err
 	}
@@ -86,19 +93,18 @@ func (s Service) DryRunRestoreFileSystemBackup(ctx context.Context, commandPath 
 		{Name: "backup_restorability", Status: "passed", Message: "normal execution reads the backup first and refuses to queue a restore unless it is ready or materialized"},
 	}
 	target := "a server-assigned display name"
-	if displayName != nil {
-		target = fmt.Sprintf("%q", *displayName)
+	if request.DisplayName != "" {
+		target = fmt.Sprintf("%q", request.DisplayName)
 	}
 	checks = append(checks, dryrun.Check{Name: "target_file_system", Status: "passed", Message: fmt.Sprintf("normal execution has the server create a file system with display name %s, stores its one-time owner token in the selected profile, and reports the target", target)})
-	if len(labels) > 0 {
-		checks = append(checks, dryrun.Check{Name: "target_labels", Status: "passed", Message: fmt.Sprintf("%d label(s) are applied to the created file system", len(labels))})
+	if request.ProjectID != nil {
+		checks = append(checks, dryrun.Check{Name: "target_project_id", Status: "passed", Message: fmt.Sprintf("%d (the server checks access on restore)", *request.ProjectID)})
+	}
+	if len(request.Label) > 0 {
+		checks = append(checks, dryrun.Check{Name: "target_labels", Status: "passed", Message: fmt.Sprintf("%d label(s) are applied to the created file system", len(request.Label))})
 	}
 	if opts.Wait {
 		checks = append(checks, dryrun.Check{Name: "post_create_wait", Status: "passed", Message: fmt.Sprintf("normal execution follows the restore until it is ready, failed or rolled back, up to %s", s.backupWaitTimeout())})
-	}
-	request := apifs.AdminRestoreCreateRequest{Label: labels}
-	if displayName != nil {
-		request.DisplayName = *displayName
 	}
 	return dryrun.New(
 		commandPath,

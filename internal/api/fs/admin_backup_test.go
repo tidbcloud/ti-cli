@@ -88,7 +88,7 @@ func TestAdminBackupClientContracts(t *testing.T) {
 	client := testClient(t, server.URL)
 	ctx := context.Background()
 
-	created, err := client.CreateAdminBackup(ctx, creds, "tenant-1")
+	created, err := client.CreateAdminBackup(ctx, creds, "tenant-1", AdminBackupCreateRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
