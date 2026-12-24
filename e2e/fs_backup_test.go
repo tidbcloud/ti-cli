@@ -368,14 +368,14 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	described.wantStdoutContains("Rows: 12")
 
 	// A second archive makes pagination observable.
-	second := run("fs", "create-file-system-backup", "--file-system-id", "tenant-src", "--backup-name", "  before upgrade  ", "--retention-days", "14", "--wait")
+	second := run("fs", "create-file-system-backup", "--file-system-id", "tenant-src", "--backup-name", "  before upgrade  ", "--retention-days", "030", "--wait")
 	second.wantExitCode(0)
 	second.wantStdoutContains(`"backup_id": "bk_2"`)
 	second.wantStdoutContains(`"backup_name": "before upgrade"`)
 	admin.mu.Lock()
 	firstDays, secondDays := admin.backups["bk_1"].RetentionDays, admin.backups["bk_2"].RetentionDays
 	admin.mu.Unlock()
-	if firstDays != 7 || secondDays != 14 {
+	if firstDays != 7 || secondDays != 30 {
 		t.Fatalf("backup retention = %d, %d", firstDays, secondDays)
 	}
 
@@ -474,13 +474,13 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	setting.wantStdoutContains(`"retention":`)
 	setting.wantStdoutContains(`"days": 7`)
 
-	updated := run("fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src", "--retention-days", "21")
+	updated := run("fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src", "--retention-days", "021")
 	updated.wantExitCode(0)
 	updated.wantStdoutContains(`"days": 21`)
 	updatedText := run("fs", "describe-file-system-backup-setting", "--file-system-id", "tenant-src", "--output", "text")
 	updatedText.wantExitCode(0)
 	updatedText.wantStdoutContains("Retention days: 21")
-	for _, invalid := range []string{"0", "31"} {
+	for _, invalid := range []string{"0", "31", "031"} {
 		bad := run("fs", "update-file-system-backup-setting", "--file-system-id", "tenant-src", "--retention-days", invalid)
 		bad.wantExitCode(2)
 		bad.wantStderrContains("--retention-days must be between 1 and 30")
@@ -493,6 +493,8 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	}{
 		{[]string{"fs", "create-file-system-backup", "--file-system-id", "tenant-src", "--backup-name", "a\nb"}, "--backup-name"},
 		{[]string{"fs", "create-file-system-backup", "--file-system-id", "tenant-src", "--backup-name", strings.Repeat("备", 129)}, "--backup-name"},
+		{[]string{"fs", "create-file-system-backup", "--file-system-id", "tenant-src", "--retention-days", "031"}, "--retention-days must be between 1 and 30"},
+		{[]string{"fs", "create-file-system-backup", "--file-system-id", "tenant-src", "--retention-days", "0x1e"}, "--retention-days"},
 		{[]string{"fs", "create-file-system-backup", "--file-system-id", "tenant-src", "--retention-days", "0"}, "--retention-days must be between 1 and 30"},
 		{[]string{"fs", "create-file-system-backup", "--file-system-id", "tenant-src", "--retention-days", "31", "--dry-run"}, "--retention-days must be between 1 and 30"},
 		{[]string{"fs", "restore-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--project-id", "18446744073709551616"}, "--project-id"},
@@ -518,9 +520,20 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 	restorePlan := run("fs", "restore-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--project-id", "0", "--dry-run")
 	restorePlan.wantExitCode(0)
 	restorePlan.wantStdoutContains(`"project_id": 0`)
-	targetPlan := run("fs", "restore-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--project-id", "9007199254740993", "--dry-run", "--output", "text")
+	targetArgs := []string{"fs", "restore-file-system-backup", "--file-system-id", "tenant-src", "--backup-id", "bk_2", "--project-id", "9007199254740993", "--dry-run"}
+	targetPlan := run(append(targetArgs, "--output", "text")...)
 	targetPlan.wantExitCode(0)
 	targetPlan.wantStdoutContains("9007199254740993")
+	for _, format := range []string{"json", "text"} {
+		id := run(append(targetArgs, "--query", "request.body.project_id", "--output", format)...)
+		id.wantExitCode(0)
+		if strings.TrimSpace(id.stdout) != "9007199254740993" {
+			t.Errorf("queried %s project ID = %q", format, id.stdout)
+		}
+	}
+	body := run(append(targetArgs, "--query", "request.body")...)
+	body.wantExitCode(0)
+	body.wantStdoutContains(`"project_id": 9007199254740993`)
 
 	// Read-only reads reject --dry-run; mutations plan without writing.
 	readOnly := run("fs", "list-file-system-backups", "--file-system-id", "tenant-src", "--dry-run")
@@ -544,6 +557,9 @@ func TestFSBackupRestoreThroughBinary(t *testing.T) {
 		plan.wantStdoutContains(tc.want)
 	}
 	admin.mu.Lock()
+	if admin.nextBackup != 2 || admin.settingDays != 21 {
+		t.Errorf("unexpected mutation after invalid inputs or dry runs: backups=%d setting=%d", admin.nextBackup, admin.settingDays)
+	}
 	if admin.deletes != 1 {
 		t.Fatalf("dry-runs changed the delete count: %d", admin.deletes)
 	}
