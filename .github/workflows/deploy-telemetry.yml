@@ -24,7 +24,7 @@ jobs:
       name: telemetry-production
     steps:
       - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@029f5b4aeeeb58fdfe1410a5d17f967dacf36262 # v1.0.3
         env:
           DEPLOY_TELEMETRY_PUBLIC_HOST: ${{ inputs.public_host }}
         with:
